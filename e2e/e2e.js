@@ -1,0 +1,167 @@
+// End to end check: builds an arena from the console, then compares what the bot's client holds.
+const { spawn } = require('child_process')
+const fs = require('fs')
+const mineflayer = require('mineflayer')
+const { Vec3 } = require('vec3')
+
+const serverDir = process.argv[2]
+const version = process.argv[3] || '26.1'
+const log = fs.createWriteStream(serverDir + '/e2e-server.log')
+const server = spawn('java', ['-Xmx3G', ...(process.env.JFR ? ['-XX:StartFlightRecording=filename=' + process.env.JFR + ',settings=profile'] : []), '-jar', 'paper.jar', 'nogui'], { cwd: serverDir })
+let serverOut = ''
+server.stdout.on('data', d => { serverOut += d; log.write(d) })
+server.stderr.on('data', d => log.write(d))
+const cmd = c => server.stdin.write(c + '\n')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const waitFor = async (text, ms = 180000) => {
+  const start = Date.now()
+  while (!serverOut.includes(text)) {
+    if (Date.now() - start > ms) throw new Error('timeout waiting for ' + text)
+    await sleep(200)
+  }
+}
+
+const results = []
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')) }
+
+async function main () {
+  await waitFor('Done (')
+  // Arena: a stone cube with a room, sealed pockets, ores and chests at known spots.
+  const build = [
+    'forceload add 990 990 1040 1040',
+    'fill 1000 -50 1000 1030 -20 1030 stone',
+    'fill 1005 -45 1005 1025 -25 1025 air',
+    'setblock 1004 -44 1015 diamond_ore', // A: in the room wall, visible
+    'setblock 1001 -44 1015 air', // pocket behind B
+    'setblock 1002 -44 1015 diamond_ore', // B: exposed only to a sealed pocket
+    'setblock 1001 -48 1001 diamond_ore', // C: fully buried
+    'setblock 1015 -45 1020 chest', // D: chest in the room
+    'setblock 1001 -44 1005 chest', // E: chest buried in stone
+    'fill 1001 -44 1025 1001 -42 1025 air', // pocket for a hidden armor stand
+    'summon armor_stand 1001.5 -44 1025.5 {NoGravity:1b,Tags:["hidden"]}',
+    'summon armor_stand 1015.5 -45 1010.5 {NoGravity:1b,Tags:["shown"]}',
+  ]
+  const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxBot', version, auth: 'offline' })
+  bot.on('kicked', r => console.log('kicked', JSON.stringify(r)))
+  bot.on('error', e => console.log('bot error', e.message))
+  await new Promise(r => bot.once('spawn', r))
+  // Folia has no forceload: bring the bot over to load the arena, build, then leave and come back
+  // so the arena also arrives as fresh chunk packets.
+  cmd('op RaxBot'); cmd('gamemode creative RaxBot'); cmd('tp RaxBot 1015 -45 1015 90 0')
+  await sleep(6000)
+  for (const c of build.slice(1)) { cmd(c); await sleep(200) }
+  await sleep(2000)
+  cmd('tp RaxBot 1015 150 5000')
+  await sleep(5000)
+  cmd('tp RaxBot 1015 -45 1015 90 0')
+  await sleep(6000)
+  bot.look(Math.PI / 2, 0, true)
+
+  const name = (x, y, z) => bot.blockAt(new Vec3(x, y, z))?.name
+  const standNear = (x, z) => Object.values(bot.entities).find(e => e.name === 'armor_stand' && Math.abs(e.position.x - x) < 1 && Math.abs(e.position.z - z) < 1)
+  console.log('bot at', bot.entity.position)
+
+  check('A visible ore in wall is sent', name(1004, -44, 1015) === 'diamond_ore', name(1004, -44, 1015))
+  check('B ore facing a sealed pocket is hidden', name(1002, -44, 1015) === 'deepslate', name(1002, -44, 1015))
+  check('C buried ore is hidden', name(1001, -48, 1001) === 'deepslate', name(1001, -48, 1001))
+  check('D chest in view is sent', name(1015, -45, 1020) === 'chest', name(1015, -45, 1020))
+  check('E buried chest is hidden', name(1001, -44, 1005) === 'air', name(1001, -44, 1005))
+  check('F armor stand in view is shown', !!standNear(1015.5, 1010.5))
+  check('G armor stand in sealed pocket is hidden', !standNear(1001.5, 1025.5))
+
+  // Snapshot natural terrain around the arena to spot fakes and hidden real ores.
+  const isOre = n => n && (n.endsWith('_ore') || n === 'ancient_debris')
+  const scan = () => {
+    const out = new Map()
+    const c = bot.entity.position.floored()
+    for (let x = c.x - 40; x <= c.x + 40; x++) for (let z = c.z - 40; z <= c.z + 40; z++) for (let y = -60; y <= 60; y++) {
+      const n = name(x, y, z)
+      if (n) out.set(`${x},${y},${z}`, n)
+    }
+    return out
+  }
+  const before = scan()
+
+  bot.chat('/antixray toggle')
+  await sleep(3000)
+  check('bypass reveals B', name(1002, -44, 1015) === 'diamond_ore', name(1002, -44, 1015))
+  check('bypass reveals C', name(1001, -48, 1001) === 'diamond_ore', name(1001, -48, 1001))
+  check('bypass reveals E', name(1001, -44, 1005) === 'chest', name(1001, -44, 1005))
+  check('bypass shows hidden armor stand', !!standNear(1001.5, 1025.5))
+  const after = scan()
+
+  let fakes = 0, fakesExposed = 0, revealed = 0
+  const solid = (map, k) => { const n = map.get(k); return n && !['air', 'cave_air', 'water', 'lava', 'glow_lichen', 'pointed_dripstone'].includes(n) }
+  for (const [k, n] of before) {
+    const [kx, , kz] = k.split(',').map(Number)
+    if (kx >= 1000 && kx <= 1030 && kz >= 1000 && kz <= 1030) continue
+    const now = after.get(k)
+    if (isOre(n) && !isOre(now)) {
+      fakes++
+      const [x, y, z] = k.split(',').map(Number)
+      const around = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(([a,b,c]) => `${x+a},${y+b},${z+c}`)
+      const c = bot.entity.position.floored()
+      if (Math.abs(x - c.x) >= 40 || Math.abs(z - c.z) >= 40 || y <= -60 || y >= 60) continue
+      if (!around.every(p => solid(before, p))) {
+        fakesExposed++
+        if (fakesExposed <= 5) console.log('  exposed fake', k, n, around.map(p => before.get(p)).join(','))
+      }
+    }
+    if (!isOre(n) && isOre(now)) revealed++
+  }
+  check('fake ores exist in natural terrain', fakes > 0, `fakes=${fakes}`)
+  check('fake ores are never next to air', fakesExposed === 0, `exposed=${fakesExposed}`)
+  check('real ores were hidden in natural terrain', revealed > 0, `hidden real ores=${revealed}`)
+
+  bot.chat('/antixray toggle')
+  await sleep(3000)
+  check('toggle back hides B', name(1002, -44, 1015) === 'deepslate', name(1002, -44, 1015))
+  check('toggle back hides E', name(1001, -44, 1005) === 'air', name(1001, -44, 1005))
+  check('toggle back keeps A visible', name(1004, -44, 1015) === 'diamond_ore', name(1004, -44, 1015))
+  check('toggle back hides armor stand', !standNear(1001.5, 1025.5))
+
+  // Dig a tunnel from the room to B: it should appear as soon as it is in line of sight.
+  cmd('fill 1003 -44 1015 1004 -43 1015 air')
+  await sleep(1500)
+  check('tunnel makes B visible', name(1002, -44, 1015) === 'diamond_ore', name(1002, -44, 1015))
+
+  // Wall the room off from D: the chest should hide again.
+  cmd('fill 1005 -45 1018 1025 -25 1018 stone')
+  await sleep(1500)
+  check('walling off D hides it', name(1015, -45, 1020) === 'air', name(1015, -45, 1020))
+  cmd('setblock 1015 -44 1018 glass')
+  await sleep(1500)
+  check('window shows D again', name(1015, -45, 1020) === 'chest', name(1015, -45, 1020))
+
+  // A sneaking player in a sealed pocket must vanish as an entity but stay in the tab list.
+  cmd('fill 1001 -44 1020 1001 -43 1020 air')
+  const sneaker = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxSneak', version, auth: 'offline' })
+  sneaker.on('error', e => console.log('sneaker error', e.message))
+  await new Promise(r => sneaker.once('spawn', r))
+  cmd('gamemode creative RaxSneak'); cmd('tp RaxSneak 1001.5 -44 1020.5')
+  await sleep(4000)
+  sneaker.setControlState('sneak', true)
+  await sleep(2500)
+  const sneakerEntity = () => Object.values(bot.entities).find(e => e.type === 'player' && e.username === 'RaxSneak')
+  check('sneaking player behind walls is hidden', !sneakerEntity())
+  check('hidden player stays in tab list', !!bot.players.RaxSneak, Object.keys(bot.players).join(','))
+  sneaker.setControlState('sneak', false)
+  await sleep(2500)
+  check('player shows again once standing', !!sneakerEntity())
+  check('player still in tab list after reveal', !!bot.players.RaxSneak)
+  sneaker.quit()
+  await sleep(1500)
+  check('quitting player leaves the tab list', !bot.players.RaxSneak)
+
+  bot.quit()
+  await sleep(1000)
+  const errors = serverOut.split('\n').filter(l => /RayedAntiXray|rayed/.test(l) && /(ERROR|WARN|Exception)/.test(l))
+  check('no plugin errors in server log', errors.length === 0, errors.slice(0, 3).join(' | '))
+  cmd('stop')
+  await new Promise(r => server.once('exit', r))
+  const failed = results.filter(r => !r.ok).length
+  console.log(`\n${results.length - failed}/${results.length} passed`)
+  process.exit(failed ? 1 : 0)
+}
+
+main().catch(e => { console.error(e); cmd('stop'); setTimeout(() => process.exit(2), 5000) })

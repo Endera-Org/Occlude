@@ -1,0 +1,35 @@
+name: RayedAntiXray
+version: ${version}
+main: org.endera.rayedantixray.RayedAntiXray
+api-version: '26.1'
+description: Ray traced anti-xray and anti-ESP
+authors: [EnderaDev]
+folia-supported: true
+dependencies:
+  server:
+    EnderaLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    packetevents:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    ItemsAdder:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    Nexo:
+      load: BEFORE
+      required: false
+      join-classpath: true
+permissions:
+  rayedantixray.command:
+    description: Open the anti-xray menu
+    default: op
+  rayedantixray.command.toggle:
+    description: Toggle the personal x-ray bypass
+    default: op
+  rayedantixray.command.reload:
+    description: Reload the anti-xray configuration
+    default: op
