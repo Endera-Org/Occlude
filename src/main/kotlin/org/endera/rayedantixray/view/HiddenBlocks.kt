@@ -2,7 +2,7 @@ package org.endera.rayedantixray.view
 
 /**
  * Blocks of one chunk whose real state we keep from the client, sorted by local index.
- * Arrays are replaced wholesale when an entry is added, so readers on other threads
+ * Arrays are replaced wholesale when entries are added, so readers on other threads
  * always see a consistent set. Only the owning player's netty thread writes.
  */
 class HiddenBlocks(
@@ -22,24 +22,35 @@ class HiddenBlocks(
         else (flags[index].toInt() and flag.toInt().inv()).toByte()
     }
 
-    /** A copy with one more entry; [local] must not be present yet. */
-    fun plus(local: Int, realState: Int, kindOf: Byte): HiddenBlocks {
-        val at = -(pos.binarySearch(local) + 1)
-        fun IntArray.inserted(value: Int) = IntArray(size + 1) { i ->
-            when {
-                i < at -> this[i]
-                i == at -> value
-                else -> this[i - 1]
+    /**
+     * A copy with [added] merged in, one allocation however many entries arrive. Positions already
+     * present keep their current entry. New entries start with no flags.
+     */
+    fun merged(added: HiddenBlocks): HiddenBlocks {
+        if (added.size == 0) return this
+        val total = size + added.size
+        val newPos = IntArray(total)
+        val newReal = IntArray(total)
+        val newKind = ByteArray(total)
+        val newFlags = ByteArray(total)
+        var a = 0
+        var b = 0
+        var n = 0
+        while (a < size || b < added.size) {
+            val takeOld = b == added.size || a < size && pos[a] <= added.pos[b]
+            if (takeOld) {
+                if (b < added.size && pos[a] == added.pos[b]) b++
+                newPos[n] = pos[a]; newReal[n] = real[a]; newKind[n] = kind[a]; newFlags[n] = flags[a]
+                a++
+            } else {
+                if (n > 0 && newPos[n - 1] == added.pos[b]) { b++; continue }
+                newPos[n] = added.pos[b]; newReal[n] = added.real[b]; newKind[n] = added.kind[b]
+                b++
             }
+            n++
         }
-        fun ByteArray.inserted(value: Byte) = ByteArray(size + 1) { i ->
-            when {
-                i < at -> this[i]
-                i == at -> value
-                else -> this[i - 1]
-            }
-        }
-        return HiddenBlocks(pos.inserted(local), real.inserted(realState), kind.inserted(kindOf), flags.inserted(0))
+        return if (n == total) HiddenBlocks(newPos, newReal, newKind, newFlags)
+        else HiddenBlocks(newPos.copyOf(n), newReal.copyOf(n), newKind.copyOf(n), newFlags.copyOf(n))
     }
 
     companion object {

@@ -9,6 +9,7 @@ import org.endera.rayedantixray.view.HiddenBlocks.Companion.GONE
 import org.endera.rayedantixray.view.HiddenBlocks.Companion.REVEALED
 import org.endera.rayedantixray.view.PlayerView
 import org.endera.rayedantixray.world.Kind
+import org.endera.rayedantixray.world.WorldProfile
 import java.util.concurrent.ExecutorService
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -44,7 +45,16 @@ class BlockTracer(private val pool: ExecutorService, private val obfuscator: Obf
     private fun trace(view: PlayerView, eye: Eye) {
         val profile = view.profile?.takeIf { it.worldName == eye.worldName } ?: return
         if (view.bypass) return
-        val occlusion = view.occlusion()
+        val results = view.withOcclusion { occlusion -> collect(view, profile, eye, occlusion) }
+        if (results.isEmpty()) return
+        view.runInLoop {
+            val batch = BlockBatch()
+            for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
+            batch.send(view.user)
+        }
+    }
+
+    private fun collect(view: PlayerView, profile: WorldProfile, eye: Eye, occlusion: OcclusionSource): List<Result> {
         val max = profile.traceDistance
         val maxSq = max * max
         val results = ArrayList<Result>()
@@ -83,12 +93,6 @@ class BlockTracer(private val pool: ExecutorService, private val obfuscator: Obf
             }
             changes?.let { results += Result(chunk, it, count) }
         }
-
-        if (results.isEmpty()) return
-        view.runInLoop {
-            val batch = BlockBatch()
-            for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
-            batch.send(view.user)
-        }
+        return results
     }
 }

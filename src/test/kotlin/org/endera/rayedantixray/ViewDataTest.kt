@@ -29,15 +29,18 @@ class ViewDataTest {
     }
 
     @Test
-    fun `hidden blocks stay sorted and searchable after inserts`() {
-        val builder = HiddenBlocksBuilder()
-        builder.add(900, 11, Kind.ORE)
-        builder.add(5, 12, Kind.TILE)
-        builder.add(300, 13, Kind.FAKE)
-        val hidden = builder.build().plus(400, 14, Kind.ORE)
+    fun `hidden blocks stay sorted and searchable after a merge`() {
+        fun blocks(vararg entries: Triple<Int, Int, Byte>) = HiddenBlocksBuilder().apply {
+            entries.forEach { (local, real, kind) -> add(local, real, kind) }
+        }.build()
+        val base = blocks(Triple(900, 11, Kind.ORE), Triple(5, 12, Kind.TILE), Triple(300, 13, Kind.FAKE))
+        base.set(1, HiddenBlocks.REVEALED, true)
+        // 300 is already present and keeps its entry, the duplicate 1000 is added once.
+        val hidden = base.merged(blocks(Triple(1000, 16, Kind.ORE), Triple(400, 14, Kind.ORE), Triple(300, 15, Kind.ORE), Triple(1000, 16, Kind.ORE)))
 
-        assertEquals(listOf(5, 300, 400, 900), hidden.pos.toList())
-        assertEquals(listOf(12, 13, 14, 11), hidden.real.toList())
+        assertEquals(listOf(5, 300, 400, 900, 1000), hidden.pos.toList())
+        assertEquals(listOf(12, 13, 14, 11, 16), hidden.real.toList())
+        assertTrue(hidden.has(1, HiddenBlocks.REVEALED))
         assertEquals(2, hidden.indexOf(400))
         assertEquals(-1, hidden.indexOf(401))
 

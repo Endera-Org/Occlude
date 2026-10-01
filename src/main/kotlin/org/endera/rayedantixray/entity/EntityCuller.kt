@@ -121,8 +121,7 @@ class EntityCuller(
         }
     }
 
-    private fun trace(view: PlayerView, eye: Eye, targets: List<Target>, maxDistance: Double): Pair<List<Int>, List<Int>> {
-        val occlusion = view.occlusion()
+    private fun trace(view: PlayerView, eye: Eye, targets: List<Target>, maxDistance: Double) = view.withOcclusion { occlusion ->
         val maxSq = maxDistance * maxDistance
         val show = ArrayList<Int>()
         val hide = ArrayList<Int>()
@@ -136,7 +135,7 @@ class EntityCuller(
             if (visible && hidden) show += t.id
             if (!visible && !hidden) hide += t.id
         }
-        return show to hide
+        show to hide
     }
 
     private fun apply(viewer: Player, view: PlayerView, show: List<Int>, hide: List<Int>) = withApplying {

@@ -65,10 +65,11 @@ class PacketHandler(
             PacketType.Play.Server.BLOCK_CHANGE -> {
                 val packet = WrapperPlayServerBlockChange(event)
                 val pos = packet.blockPosition
+                val changes = BlockChanges(1).apply { add(pos.x, pos.y, pos.z, packet.blockId) }
                 val batch = BlockBatch()
-                val sent = obfuscator.onBlockChange(view, profile, pos.x, pos.y, pos.z, packet.blockId, batch)
-                if (sent != packet.blockId) {
-                    packet.setBlockID(sent)
+                obfuscator.onBlockChanges(view, profile, changes, batch)
+                if (changes.state[0] != packet.blockId) {
+                    packet.setBlockID(changes.state[0])
                     event.markForReEncode(true)
                 }
                 sendAfter(event, view, batch)
@@ -76,12 +77,15 @@ class PacketHandler(
 
             PacketType.Play.Server.MULTI_BLOCK_CHANGE -> {
                 val packet = WrapperPlayServerMultiBlockChange(event)
+                val blocks = packet.blocks
+                val changes = BlockChanges(blocks.size)
+                for (block in blocks) changes.add(block.x, block.y, block.z, block.blockId)
                 val batch = BlockBatch()
+                obfuscator.onBlockChanges(view, profile, changes, batch)
                 var changed = false
-                for (block in packet.blocks) {
-                    val sent = obfuscator.onBlockChange(view, profile, block.x, block.y, block.z, block.blockId, batch)
-                    if (sent != block.blockId) {
-                        block.blockId = sent
+                blocks.forEachIndexed { i, block ->
+                    if (changes.state[i] != block.blockId) {
+                        block.blockId = changes.state[i]
                         changed = true
                     }
                 }

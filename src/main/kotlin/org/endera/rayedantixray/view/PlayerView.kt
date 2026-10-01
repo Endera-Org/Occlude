@@ -49,16 +49,64 @@ class PlayerView(val user: User) {
         dirty = true
     }
 
-    /** An occlusion lookup caching the last chunk. Not thread safe, make one per job. */
-    fun occlusion(): OcclusionSource = object : OcclusionSource {
-        private var last: ChunkView? = null
-
-        override fun isOccluding(x: Int, y: Int, z: Int): Boolean {
-            val cx = x shr 4
-            val cz = z shr 4
-            val chunk = last?.takeIf { it.x == cx && it.z == cz } ?: chunk(cx, cz)?.also { last = it }
-            // Unknown chunks count as solid: the client renders nothing there to look through.
-            return chunk?.isOccluding(x and 15, y, z and 15) ?: true
+    /** Runs [block] with occlusion lookups backed by the calling thread's chunk cache. */
+    inline fun <T> withOcclusion(block: (OcclusionSource) -> T): T {
+        val cache = OcclusionCache.local.get()
+        cache.view = this
+        try {
+            return block(cache)
+        } finally {
+            cache.clear()
         }
+    }
+}
+
+/**
+ * Chunk lookups keyed by primitive coordinates, so rays crossing chunk borders don't box map keys.
+ * Direct mapped over a 16 by 16 chunk window, which covers a full trace radius.
+ */
+@PublishedApi
+internal class OcclusionCache : OcclusionSource {
+    private val xs = IntArray(SLOTS)
+    private val zs = IntArray(SLOTS)
+    private val known = BooleanArray(SLOTS)
+    private val chunks = arrayOfNulls<ChunkView>(SLOTS)
+    var view: PlayerView? = null
+    private var last: ChunkView? = null
+
+    /** Drops every reference so an idle thread doesn't pin a player's chunks. */
+    fun clear() {
+        view = null
+        last = null
+        known.fill(false)
+        chunks.fill(null)
+    }
+
+    override fun isOccluding(x: Int, y: Int, z: Int): Boolean {
+        val cx = x shr 4
+        val cz = z shr 4
+        val previous = last
+        val chunk = if (previous != null && previous.x == cx && previous.z == cz) previous else lookup(cx, cz)
+        // Unknown chunks count as solid: the client renders nothing there to look through.
+        return chunk?.isOccluding(x and 15, y, z and 15) ?: true
+    }
+
+    private fun lookup(cx: Int, cz: Int): ChunkView? {
+        val slot = ((cx and 15) shl 4) or (cz and 15)
+        val chunk = if (known[slot] && xs[slot] == cx && zs[slot] == cz) chunks[slot] else {
+            view?.chunk(cx, cz).also {
+                xs[slot] = cx
+                zs[slot] = cz
+                known[slot] = true
+                chunks[slot] = it
+            }
+        }
+        if (chunk != null) last = chunk
+        return chunk
+    }
+
+    companion object {
+        const val SLOTS = 256
+        val local: ThreadLocal<OcclusionCache> = ThreadLocal.withInitial(::OcclusionCache)
     }
 }

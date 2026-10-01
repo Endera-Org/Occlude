@@ -99,12 +99,13 @@ class Obfuscator(private val registry: BlockRegistry) {
         view.dirty = true
         if (hidden.size == 0) return null
 
-        val occlusion = view.occlusion()
-        for (i in 0 until hidden.size) {
-            if (view.bypass) hidden.set(i, REVEALED, true)
-            if (hidden.kind[i] != Kind.FAKE) hidden.set(i, EXPOSED, isExposed(occlusion, chunk, hidden.pos[i]))
+        view.withOcclusion { occlusion ->
+            for (i in 0 until hidden.size) {
+                if (view.bypass) hidden.set(i, REVEALED, true)
+                if (hidden.kind[i] != Kind.FAKE) hidden.set(i, EXPOSED, isExposed(occlusion, chunk, hidden.pos[i]))
+            }
+            refreshBorders(view, chunk, occlusion)
         }
-        refreshBorders(view, chunk, occlusion)
         if (view.bypass) return null
 
         edits.forEach { s, index, state -> sections[s].set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state) }
@@ -146,55 +147,78 @@ class Obfuscator(private val registry: BlockRegistry) {
     }
 
     /**
-     * Handles a block change about to reach the client. Returns the state the client should
-     * get and queues follow-up changes for nearby hidden blocks into [batch].
+     * Handles the block changes of one packet about to reach the client. Each state in [changes]
+     * is rewritten to what the client should get, and follow-up changes for nearby hidden blocks
+     * are queued into [batch]. New hidden blocks are merged into their chunk in one go, then
+     * checked against the occlusion of the whole packet.
      */
-    fun onBlockChange(view: PlayerView, profile: WorldProfile, x: Int, y: Int, z: Int, state: Int, batch: BlockBatch): Int {
-        val chunk = view.chunk(x shr 4, z shr 4) ?: return state
-        chunk.setOccluding(x and 15, y, z and 15, registry.isOccluding(state))
-        view.dirty = true
-        val occlusion = view.occlusion()
-        val sent = applyChange(view, profile, chunk, x, y, z, state, occlusion)
-        updateAround(view, profile, x, y, z, occlusion, batch)
-        return sent
-    }
+    fun onBlockChanges(view: PlayerView, profile: WorldProfile, changes: BlockChanges, batch: BlockBatch) {
+        val count = changes.size
+        // The chunk of each change that becomes a hidden block, null for all others.
+        val pending = arrayOfNulls<ChunkView>(count)
+        var additions: ArrayList<Pair<ChunkView, HiddenBlocksBuilder>>? = null
 
-    private fun applyChange(
-        view: PlayerView, profile: WorldProfile, chunk: ChunkView,
-        x: Int, y: Int, z: Int, state: Int, occlusion: OcclusionSource,
-    ): Int {
-        val local = chunk.local(x and 15, y, z and 15)
-        var hidden = chunk.hidden
-        var index = hidden.indexOf(local)
-        val kind = profile.kindOf(state, y)
+        for (i in 0 until count) {
+            val x = changes.x[i]
+            val y = changes.y[i]
+            val z = changes.z[i]
+            val state = changes.state[i]
+            val chunk = view.chunk(x shr 4, z shr 4) ?: continue
+            chunk.setOccluding(x and 15, y, z and 15, registry.isOccluding(state))
+            val local = chunk.local(x and 15, y, z and 15)
+            val hidden = chunk.hidden
+            val index = hidden.indexOf(local)
+            val kind = profile.kindOf(state, y)
 
-        if (index >= 0 && !hidden.has(index, GONE)) {
-            val previous = hidden.kind[index]
-            if (previous != Kind.FAKE && previous == kind) {
-                hidden.real[index] = state
-                return if (hidden.has(index, REVEALED)) state else profile.hiddenState(kind, y, state)
+            if (index >= 0 && !hidden.has(index, GONE)) {
+                val previous = hidden.kind[index]
+                if (previous != Kind.FAKE && previous == kind) {
+                    hidden.real[index] = state
+                    if (!hidden.has(index, REVEALED)) changes.state[i] = profile.hiddenState(kind, y, state)
+                    continue
+                }
+                hidden.set(index, GONE, true)
+                chunk.tiles.remove(local)
             }
-            hidden.set(index, GONE, true)
-            chunk.tiles.remove(local)
-        }
-        if (kind == Kind.NONE) return state
+            if (kind == Kind.NONE) continue
 
-        if (index >= 0) {
-            hidden.kind[index] = kind
-            hidden.real[index] = state
-            hidden.flags[index] = 0
-        } else {
-            hidden = hidden.plus(local, state, kind)
-            chunk.hidden = hidden
-            index = hidden.indexOf(local)
+            if (index >= 0) {
+                hidden.kind[index] = kind
+                hidden.real[index] = state
+                hidden.flags[index] = 0
+            } else {
+                val list = additions ?: ArrayList<Pair<ChunkView, HiddenBlocksBuilder>>(1).also { additions = it }
+                val builder = list.firstOrNull { it.first === chunk }?.second
+                    ?: HiddenBlocksBuilder().also { list += chunk to it }
+                builder.add(local, state, kind)
+            }
+            pending[i] = chunk
         }
-        val exposed = isExposed(occlusion, chunk, local)
-        hidden.set(index, EXPOSED, exposed)
-        if (view.bypass || exposed && canSee(view, profile, occlusion, x, y, z)) {
-            hidden.set(index, REVEALED, true)
-            return state
+        additions?.forEach { (chunk, builder) -> chunk.hidden = chunk.hidden.merged(builder.build()) }
+
+        view.withOcclusion { occlusion ->
+            for (i in 0 until count) {
+                val chunk = pending[i] ?: continue
+                val x = changes.x[i]
+                val y = changes.y[i]
+                val z = changes.z[i]
+                val hidden = chunk.hidden
+                val index = hidden.indexOf(chunk.local(x and 15, y, z and 15))
+                val exposed = isExposed(occlusion, chunk, hidden.pos[index])
+                hidden.set(index, EXPOSED, exposed)
+                if (view.bypass || exposed && canSee(view, profile, occlusion, x, y, z)) {
+                    hidden.set(index, REVEALED, true)
+                } else {
+                    changes.state[i] = profile.hiddenState(hidden.kind[index], y, changes.state[i])
+                }
+            }
+
+            for (i in 0 until count) {
+                if (view.chunk(changes.x[i] shr 4, changes.z[i] shr 4) == null) continue
+                updateAround(view, profile, changes.x[i], changes.y[i], changes.z[i], occlusion, batch)
+                view.dirty = true
+            }
         }
-        return profile.hiddenState(kind, y, state)
     }
 
     /** Drops fake ores near a change and re-checks the exposure of hidden blocks touching it. */
