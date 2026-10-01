@@ -97,8 +97,6 @@ class Obfuscator(private val registry: BlockRegistry) {
         chunk.hidden = hidden
         view.chunks[ChunkView.key(chunk.x, chunk.z)] = chunk
         view.dirty = true
-        if (hidden.size == 0) return null
-
         view.withOcclusion { occlusion ->
             for (i in 0 until hidden.size) {
                 if (view.bypass) hidden.set(i, REVEALED, true)
@@ -106,20 +104,23 @@ class Obfuscator(private val registry: BlockRegistry) {
             }
             refreshBorders(view, chunk, occlusion)
         }
+        if (hidden.size == 0) return null
+        val filtered = stripHiddenTiles(column, chunk, strip = !view.bypass)
         if (view.bypass) return null
 
         edits.forEach { s, index, state -> sections[s].set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state) }
-        return stripHiddenTiles(column, chunk)
+        return filtered
     }
 
-    private fun stripHiddenTiles(column: Column, chunk: ChunkView): Column {
+    /** Cache tile data even during bypass, since a later hide/reveal destroys the client's copy. */
+    private fun stripHiddenTiles(column: Column, chunk: ChunkView, strip: Boolean): Column {
         val hidden = chunk.hidden
         val kept = column.tileEntities.filter { tile ->
             val local = chunk.local(tile.x, tile.y, tile.z)
             val index = hidden.indexOf(local)
             val hide = index >= 0 && hidden.kind[index] == Kind.TILE
             if (hide) chunk.tiles[local] = tile
-            !hide
+            !hide || !strip
         }
         if (kept.size == column.tileEntities.size) return column
         val heightmaps = column.heightmaps
@@ -323,6 +324,7 @@ class Obfuscator(private val registry: BlockRegistry) {
             val local = if (visible) changes[n] else changes[n].inv()
             val i = hidden.indexOf(local)
             if (i < 0 || hidden.has(i, GONE) || hidden.kind[i] == Kind.FAKE || hidden.has(i, REVEALED) == visible) continue
+            if (hidden.kind[i] == Kind.ORE && !profile.oresEnabled || hidden.kind[i] == Kind.TILE && !profile.tilesEnabled) continue
             val x = (chunk.x shl 4) + (local and 15)
             val y = chunk.minY + (local shr 8)
             val z = (chunk.z shl 4) + ((local shr 4) and 15)

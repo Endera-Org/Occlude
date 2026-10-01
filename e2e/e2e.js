@@ -37,6 +37,7 @@ async function main () {
     'setblock 1001 -48 1001 diamond_ore', // C: fully buried
     'setblock 1015 -45 1020 chest', // D: chest in the room
     'setblock 1001 -44 1005 chest', // E: chest buried in stone
+    'setblock 1012 -45 1012 oak_sign{front_text:{messages:[{text:"BYPASS"},{text:""},{text:""},{text:""}]}}',
     'fill 1001 -44 1025 1001 -42 1025 air', // pocket for a hidden armor stand
     'summon armor_stand 1001.5 -44 1025.5 {NoGravity:1b,Tags:["hidden"]}',
     'summon armor_stand 1015.5 -45 1010.5 {NoGravity:1b,Tags:["shown"]}',
@@ -44,6 +45,10 @@ async function main () {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxBot', version, auth: 'offline' })
   bot.on('kicked', r => console.log('kicked', JSON.stringify(r)))
   bot.on('error', e => console.log('bot error', e.message))
+  let leakedHiddenStand = false
+  bot.on('entitySpawn', entity => {
+    if (entity.name === 'armor_stand' && Math.abs(entity.position.x - 1001.5) < 1 && Math.abs(entity.position.z - 1025.5) < 1) leakedHiddenStand = true
+  })
   await new Promise(r => bot.once('spawn', r))
   // Folia has no forceload: bring the bot over to load the arena, build, then leave and come back
   // so the arena also arrives as fresh chunk packets.
@@ -68,6 +73,7 @@ async function main () {
   check('E buried chest is hidden', name(1001, -44, 1005) === 'air', name(1001, -44, 1005))
   check('F armor stand in view is shown', !!standNear(1015.5, 1010.5))
   check('G armor stand in sealed pocket is hidden', !standNear(1001.5, 1025.5))
+  check('hidden armor stand was never sent, even temporarily', !leakedHiddenStand)
 
   // Snapshot natural terrain around the arena to spot fakes and hidden real ores.
   const isOre = n => n && (n.endsWith('_ore') || n === 'ancient_debris')
@@ -152,6 +158,23 @@ async function main () {
   sneaker.quit()
   await sleep(1500)
   check('quitting player leaves the tab list', !bot.players.RaxSneak)
+
+  // Load the sign with bypass on, then require fresh NBT when bypass hides and reveals it.
+  bot.chat('/antixray toggle')
+  await sleep(1000)
+  cmd('tp RaxBot 1015 150 5000')
+  await sleep(5000)
+  cmd('tp RaxBot 1015 -45 1015')
+  await sleep(6000)
+  let restoredSign = false
+  const onTile = packet => {
+    if (packet.location.x === 1012 && packet.location.y === -45 && packet.location.z === 1012 && JSON.stringify(packet.nbtData).includes('BYPASS')) restoredSign = true
+  }
+  bot._client.on('tile_entity_data', onTile)
+  bot.chat('/antixray toggle')
+  await sleep(3000)
+  bot._client.removeListener('tile_entity_data', onTile)
+  check('sign loaded during bypass receives its NBT after bypass ends', restoredSign)
 
   bot.quit()
   await sleep(1000)

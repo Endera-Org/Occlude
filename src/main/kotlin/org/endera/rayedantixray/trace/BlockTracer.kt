@@ -48,6 +48,11 @@ class BlockTracer(private val pool: ExecutorService, private val obfuscator: Obf
         val results = view.withOcclusion { occlusion -> collect(view, profile, eye, occlusion) }
         if (results.isEmpty()) return
         view.runInLoop {
+            // A reload can reveal blocks while this worker still holds the old policy.
+            if (view.profile !== profile) {
+                view.dirty = true
+                return@runInLoop
+            }
             val batch = BlockBatch()
             for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
             batch.send(view.user)

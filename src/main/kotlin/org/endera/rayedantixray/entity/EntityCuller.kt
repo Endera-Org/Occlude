@@ -20,8 +20,8 @@ import java.util.logging.Level
 
 /**
  * Anti-ESP: entities the viewer has no line of sight to are hidden with Paper's
- * hideEntity, so the client never learns where they are. Tracking comes from Paper's
- * track events, tracing runs on the worker pool, hide and show run on the viewer's thread.
+ * hideEntity. Initial tracking is cancelled and hidden before any spawn is sent;
+ * workers then decide when to reveal it. Later hide and show run on the viewer's thread.
  */
 class EntityCuller(
     private val plugin: Plugin,
@@ -38,12 +38,20 @@ class EntityCuller(
         val maxX: Double, val maxY: Double, val maxZ: Double,
     )
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onTrack(event: PlayerTrackEntityEvent) {
         if (applying.get()) return
         val view = views[event.player.uniqueId] ?: return
-        val types = view.profile?.cullTypes ?: return
-        if (event.entity.type in types) view.tracked[event.entity.entityId] = event.entity
+        val profile = view.profile ?: return
+        val entity = event.entity
+        if (entity.type !in profile.cullTypes) return
+        view.tracked[entity.entityId] = entity
+        if (!profile.config.entities.enabled || view.bypass) return
+
+        // Cancelling alone leaves Paper's seenBy entry in place, allowing position updates.
+        // hideEntity removes that entry without removing the entity from the world.
+        event.isCancelled = true
+        withApplying { hide(event.player, view, entity) }
     }
 
     @EventHandler
@@ -139,11 +147,11 @@ class EntityCuller(
     }
 
     private fun apply(viewer: Player, view: PlayerView, show: List<Int>, hide: List<Int>) = withApplying {
+        if (view.bypass || view.profile?.config?.entities?.enabled != true) return@withApplying
         for (id in hide) {
             val entity = view.tracked[id] ?: continue
-            if (!Bukkit.isOwnedByCurrentRegion(entity) || !view.hiddenEntities.add(id)) continue
-            if (entity is Player) view.swallowInfoRemove += entity.uniqueId
-            viewer.hideEntity(plugin, entity)
+            if (!Bukkit.isOwnedByCurrentRegion(entity)) continue
+            hide(viewer, view, entity)
         }
         for (id in show) {
             val entity = view.tracked[id] ?: continue
@@ -151,6 +159,12 @@ class EntityCuller(
             if (entity is Player) view.swallowInfoRemove -= entity.uniqueId
             viewer.showEntity(plugin, entity)
         }
+    }
+
+    private fun hide(viewer: Player, view: PlayerView, entity: Entity) {
+        if (!view.hiddenEntities.add(entity.entityId)) return
+        if (entity is Player) view.swallowInfoRemove += entity.uniqueId
+        viewer.hideEntity(plugin, entity)
     }
 
     /** Shows everything we hid from [viewer], e.g. when culling gets disabled. Region thread only. */

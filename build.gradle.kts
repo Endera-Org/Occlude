@@ -29,6 +29,11 @@ dependencies {
     compileOnly("com.nexomc:nexo:1.28.0") { isTransitive = false }
 
     testImplementation(kotlin("test"))
+    testImplementation("org.mockito:mockito-core:5.23.0")
+}
+
+configurations.testImplementation {
+    extendsFrom(configurations.compileOnly.get())
 }
 
 tasks.processResources {
