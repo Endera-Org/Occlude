@@ -93,7 +93,7 @@ async function main () {
   }
   const before = scan()
 
-  bot.chat('/antixray toggle')
+  bot.chat('/occlude toggle')
   await sleep(3000)
   check('bypass reveals B', name(1002, -44, 1015) === 'diamond_ore', name(1002, -44, 1015))
   check('bypass reveals C', name(1001, -48, 1001) === 'diamond_ore', name(1001, -48, 1001))
@@ -130,7 +130,7 @@ async function main () {
   console.log('fake ores by type', JSON.stringify(fakesByOre))
   check('real ores were hidden in natural terrain', revealed > 0, `hidden real ores=${revealed}`)
 
-  bot.chat('/antixray toggle')
+  bot.chat('/occlude toggle')
   await sleep(3000)
   check('toggle back hides B', name(1002, -44, 1015) === 'deepslate', name(1002, -44, 1015))
   check('toggle back hides E', name(1001, -44, 1005) === 'air', name(1001, -44, 1005))
@@ -171,7 +171,7 @@ async function main () {
   check('quitting player leaves the tab list', !bot.players.RaxSneak)
 
   // Load the sign with bypass on, then require fresh NBT when bypass hides and reveals it.
-  bot.chat('/antixray toggle')
+  bot.chat('/occlude toggle')
   await sleep(1000)
   cmd('tp RaxBot 1015 150 5000')
   await sleep(5000)
@@ -182,7 +182,7 @@ async function main () {
     if (packet.location.x === 1012 && packet.location.y === -45 && packet.location.z === 1012 && JSON.stringify(packet.nbtData).includes('BYPASS')) restoredSign = true
   }
   bot._client.on('tile_entity_data', onTile)
-  bot.chat('/antixray toggle')
+  bot.chat('/occlude toggle')
   await sleep(3000)
   bot._client.removeListener('tile_entity_data', onTile)
   check('sign loaded during bypass receives its NBT after bypass ends', restoredSign)
@@ -190,7 +190,7 @@ async function main () {
 
   bot.quit()
   await sleep(1000)
-  const errors = serverOut.split('\n').filter(l => /RayedAntiXray|rayed/.test(l) && /(ERROR|WARN|Exception)/.test(l))
+  const errors = serverOut.split('\n').filter(l => /occlude/i.test(l) && /(ERROR|WARN|Exception)/.test(l))
   check('no plugin errors in server log', errors.length === 0, errors.slice(0, 3).join(' | '))
   cmd('stop')
   await new Promise(r => server.once('exit', r))

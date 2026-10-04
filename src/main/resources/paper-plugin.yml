@@ -1,6 +1,6 @@
-name: RayedAntiXray
+name: Occlude
 version: ${version}
-main: org.endera.rayedantixray.RayedAntiXray
+main: org.endera.occlude.Occlude
 api-version: '26.1'
 description: Ray traced anti-xray and anti-ESP
 authors: [EnderaDev]
@@ -24,12 +24,12 @@ dependencies:
       required: false
       join-classpath: true
 permissions:
-  rayedantixray.command:
+  occlude.command:
     description: Open the anti-xray menu
     default: op
-  rayedantixray.command.toggle:
+  occlude.command.toggle:
     description: Toggle the personal x-ray bypass
     default: op
-  rayedantixray.command.reload:
+  occlude.command.reload:
     description: Reload the anti-xray configuration
     default: op
