@@ -25,7 +25,9 @@ class BlockBatch {
 
     /** Block entity data to restore after the block itself is revealed. */
     fun tile(x: Int, y: Int, z: Int, tile: TileEntity) {
-        tiles += WrapperPlayServerBlockEntityData(Vector3i(x, y, z), tile.type, tile.nbt)
+        // Chunk entries may omit NBT; standalone updates require a compound tag.
+        val nbt = tile.nbt ?: return
+        tiles += WrapperPlayServerBlockEntityData(Vector3i(x, y, z), tile.type, nbt)
     }
 
     fun send(user: User) {

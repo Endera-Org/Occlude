@@ -8,7 +8,7 @@ private val overworldOres = listOf(
     "DEEPSLATE_REDSTONE_ORE", "DEEPSLATE_LAPIS_ORE", "DEEPSLATE_DIAMOND_ORE", "DEEPSLATE_EMERALD_ORE",
 )
 
-private val overworldVeins = listOf(
+private val legacyOverworldVeins = listOf(
     FakeVein("COAL_ORE", "STONE", 10, 16, 0, 128),
     FakeVein("COPPER_ORE", "STONE", 20, 8, 0, 64),
     FakeVein("IRON_ORE", "STONE", 10, 8, 0, 64),
@@ -27,11 +27,46 @@ private val overworldVeins = listOf(
     FakeVein("DEEPSLATE_EMERALD_ORE", "DEEPSLATE", 1, 1, -64, 0),
 )
 
-private val netherVeins = listOf(
+private val legacyNetherVeins = listOf(
     FakeVein("NETHER_QUARTZ_ORE", "NETHERRACK", 16, 14, 10, 117),
     FakeVein("NETHER_GOLD_ORE", "NETHERRACK", 10, 10, 10, 117),
     FakeVein("ANCIENT_DEBRIS", "NETHERRACK", 2, 3, 8, 24),
 )
+
+// Stone and deepslate sample the same depth band. The actual host rock selects the variant.
+private fun oreVeins(ore: String, count: Int, size: Int, minY: Int, maxY: Int, peak: Int? = null) = listOf(
+    FakeVein("${ore}_ORE", "STONE", count, size, minY, maxY, peak),
+    FakeVein("DEEPSLATE_${ore}_ORE", "DEEPSLATE", count, size, minY, maxY, peak),
+)
+
+// Approximate ordinary deposits, without biome-specific bonuses or large ore veins.
+// Emerald decoys are opt-in because we don't filter candidate positions by mountain biome.
+private val overworldVeins =
+    oreVeins("COAL", 10, 17, 0, 192, 96) +
+    oreVeins("COPPER", 12, 10, -16, 112, 48) +
+    oreVeins("IRON", 8, 9, -24, 56, 16) +
+    oreVeins("IRON", 2, 4, -64, -25) +
+    oreVeins("GOLD", 4, 9, -64, 32, -16) +
+    oreVeins("REDSTONE", 6, 8, -64, 16, -64) +
+    oreVeins("LAPIS", 2, 7, -32, 32, 0) +
+    oreVeins("DIAMOND", 4, 6, -64, 16, -64)
+
+private val netherVeins = listOf(
+    FakeVein("NETHER_QUARTZ_ORE", "NETHERRACK", 12, 14, 10, 117),
+    FakeVein("NETHER_GOLD_ORE", "NETHERRACK", 8, 10, 10, 117),
+    FakeVein("ANCIENT_DEBRIS", "NETHERRACK", 1, 3, 8, 24, 16),
+)
+
+/** Upgrade only a complete, unchanged stock vein list; retain every operator customization. */
+internal fun upgradeDefaultFakeOres(config: WorldConfig, environment: World.Environment): WorldConfig {
+    val (old, updated) = when (environment) {
+        World.Environment.NORMAL -> legacyOverworldVeins to overworldVeins
+        World.Environment.NETHER -> legacyNetherVeins to netherVeins
+        else -> return config
+    }
+    if (config.fakeOres.veins != old) return config
+    return config.copy(fakeOres = config.fakeOres.copy(veins = updated))
+}
 
 private val cullEntities = listOf(
     "PLAYER", "ARMOR_STAND", "ITEM_FRAME", "GLOW_ITEM_FRAME", "PAINTING", "TNT",

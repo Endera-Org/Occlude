@@ -5,7 +5,7 @@ Ray traced anti-xray and anti-ESP for Paper and Folia 26.1+.
 Paper's anti-xray only hides ores that are fully buried, so every ore touching a cave stays visible to x-ray. RayedAntiXray hides every configured block the player has no line of sight to and reveals it the moment it comes into view.
 
 - **Ores**: hidden unless visible from the player's eye. Buried ores are never sent.
-- **Fake ores**: deterministic veins inside solid rock that mislead x-ray users and vanish when someone mines near them.
+- **Fake ores**: deterministic, irregular clusters inside solid rock, with ore-specific height distributions. They vanish when someone mines near them.
 - **Entity culling**: entities behind walls are removed from the client, so ESP and tracers see nothing. Players are only culled while sneaking, since name tags show through walls anyway. Tab list entries stay.
 - **Tile culling**: chests, spawners, signs and other block entities are sent as air, along with their NBT, until visible.
 - **Custom blocks**: ItemsAdder and Nexo ids, or any exact block state.
@@ -29,6 +29,10 @@ Config reloads and menu changes apply to chunks sent afterwards. Disabling a fea
 `config.yml` holds the worker thread count, trace interval, fake ore salt and messages. Each world gets `worlds/<name>.yml`, created from overworld, nether or end defaults the first time the world loads.
 
 Block lists take material names (`DIAMOND_ORE`), exact states (`minecraft:note_block[instrument=banjo,note=3]`), or custom ids (`itemsadder:myores:ruby_ore`, `nexo:ruby_ore`). Tile entries also cover variants, so `SIGN` matches `OAK_WALL_SIGN`.
+
+Fake ore entries accept an optional `peak-height`. Placement tapers away from that height towards `min-height` and `max-height`; omitting it keeps a uniform distribution. `vein-count` is the number of attempts per chunk, and `vein-size` controls cluster shape, up to 64, rather than an exact block count. Rock type and exposure further reduce placement. The presets approximate ordinary ore deposits, without biome bonuses or large iron/copper veins. Emerald decoys require a custom entry because placement does not check mountain biomes.
+
+Unchanged stock fake ore lists from older releases upgrade automatically on load. Customized lists and the enabled flag are preserved. New shapes and settings take effect when chunks are sent again; reconnect to refresh already-loaded chunks.
 
 ## How it works
 

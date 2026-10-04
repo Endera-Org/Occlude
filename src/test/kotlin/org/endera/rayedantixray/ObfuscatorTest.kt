@@ -5,11 +5,17 @@ import com.github.retrooper.packetevents.PacketEventsAPI
 import com.github.retrooper.packetevents.manager.server.ServerManager
 import com.github.retrooper.packetevents.manager.server.ServerVersion
 import com.github.retrooper.packetevents.protocol.nbt.NBTCompound
+import com.github.retrooper.packetevents.protocol.nbt.NBTString
 import com.github.retrooper.packetevents.protocol.player.ClientVersion
 import com.github.retrooper.packetevents.protocol.player.User
 import com.github.retrooper.packetevents.protocol.world.chunk.Column
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity
 import com.github.retrooper.packetevents.protocol.world.chunk.impl.v_1_18.Chunk_v1_18
+import com.github.retrooper.packetevents.protocol.world.blockentity.BlockEntityTypes
+import com.github.retrooper.packetevents.settings.PacketEventsSettings
+import com.github.retrooper.packetevents.wrapper.PacketWrapper
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockEntityData
 import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.endera.rayedantixray.block.BlockRegistry
@@ -25,6 +31,8 @@ import org.endera.rayedantixray.world.Kind
 import org.endera.rayedantixray.world.WorldProfile
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
+import org.mockito.Mockito.doAnswer
+import org.mockito.ArgumentMatchers.any
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -82,6 +90,58 @@ class ObfuscatorTest {
 
             assertTrue(chunk.hidden.has(0, HiddenBlocks.REVEALED))
             assertTrue(batch.isEmpty)
+        }
+    }
+
+    @Test
+    fun `toggle restores tile blocks but only sends standalone data when chunk NBT exists`() {
+        val api = mock(PacketEventsAPI::class.java)
+        val server = mock(ServerManager::class.java)
+        `when`(api.settings).thenReturn(PacketEventsSettings())
+        `when`(api.serverManager).thenReturn(server)
+        `when`(server.version).thenReturn(ServerVersion.V_26_1)
+        val previous = PacketEvents.getAPI()
+        PacketEvents.setAPI(api)
+        try {
+            val signData = NBTCompound().apply { setTag("test", NBTString("preserved")) }
+            for (nbt in listOf(null, NBTCompound(), signData)) {
+                val view = view().apply { bypass = true }
+                val sent = mutableListOf<PacketWrapper<*>>()
+                doAnswer { call ->
+                    sent += call.getArgument<PacketWrapper<*>>(0)
+                    null
+                }.`when`(view.user).sendPacketSilently(any(PacketWrapper::class.java))
+                val section = Chunk_v1_18(ClientVersion.V_26_1).apply {
+                    chunkData.set(0, 0, 0, 0)
+                    chunkData.set(4, 8, 4, 2)
+                }
+                val type = if (nbt === signData) BlockEntityTypes.SIGN else BlockEntityTypes.CHEST
+                val tile = TileEntity(0x44, 8, type.getId(ClientVersion.V_26_1), nbt)
+                val column = Column(0, 0, true, arrayOf(section), arrayOf(tile))
+                val obfuscator = obfuscator()
+                obfuscator.onChunk(view, view.profile!!, column)
+                view.bypass = false
+                obfuscator.resync(view)
+                sent.clear()
+
+                view.bypass = true
+                obfuscator.resync(view)
+
+                assertEquals(2, (sent.first() as WrapperPlayServerBlockChange).blockId)
+                if (nbt == null) {
+                    assertEquals(1, sent.size, "Chunk entries without NBT must not produce a standalone data packet")
+                } else {
+                    assertEquals(2, sent.size)
+                    val data = sent.last() as WrapperPlayServerBlockEntityData
+                    assertSame(nbt, data.nbt)
+                    assertEquals(type, data.blockEntityType)
+                    assertEquals(4, data.position.x)
+                    assertEquals(8, data.position.y)
+                    assertEquals(4, data.position.z)
+                }
+            }
+        } finally {
+            PacketEvents.setAPI(previous)
         }
     }
 

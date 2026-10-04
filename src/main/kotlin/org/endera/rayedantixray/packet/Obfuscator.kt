@@ -184,9 +184,7 @@ class Obfuscator(private val registry: BlockRegistry) {
             if (kind == Kind.NONE) continue
 
             if (index >= 0) {
-                hidden.kind[index] = kind
-                hidden.real[index] = state
-                hidden.flags[index] = 0
+                hidden.replace(index, state, kind)
             } else {
                 val list = additions ?: ArrayList<Pair<ChunkView, HiddenBlocksBuilder>>(1).also { additions = it }
                 val builder = list.firstOrNull { it.first === chunk }?.second

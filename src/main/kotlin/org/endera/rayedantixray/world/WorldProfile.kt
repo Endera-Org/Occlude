@@ -21,6 +21,7 @@ class CompiledVein(
     val size: Int,
     val minY: Int,
     val maxY: Int,
+    val peakY: Int? = null,
 )
 
 /** A world's config compiled into lookup tables the packet and trace threads can read cheaply. */
@@ -84,10 +85,11 @@ class WorldProfile(
                 CompiledVein(
                     fakeState = fake,
                     replaces = matcher.resolve(listOf(vein.replace)),
-                    count = vein.veinCount,
-                    size = vein.veinSize,
+                    count = vein.veinCount.coerceAtLeast(0),
+                    size = vein.veinSize.coerceIn(0, 64),
                     minY = maxOf(vein.minHeight, minY + 1),
                     maxY = minOf(vein.maxHeight, maxY - 2),
+                    peakY = vein.peakHeight,
                 )
             }
             val cullTypes = config.entities.entityTypes.mapNotNullTo(HashSet()) { name ->

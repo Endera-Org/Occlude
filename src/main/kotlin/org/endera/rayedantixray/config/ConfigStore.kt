@@ -19,14 +19,22 @@ class ConfigStore(private val dataFolder: File, private val logger: Logger) {
         clazz = PluginConfig::class,
     ).loadOrCreateConfig()
 
-    fun loadWorld(world: World): WorldConfig = ConfigurationManager(
-        configFile = worldFile(world),
-        dataFolder = worldsFolder,
-        defaultConfig = defaultWorldConfig(world.environment),
-        serializer = WorldConfig.serializer(),
-        logger = logger,
-        clazz = WorldConfig::class,
-    ).loadOrCreateConfig()
+    fun loadWorld(world: World): WorldConfig {
+        val loaded = ConfigurationManager(
+            configFile = worldFile(world),
+            dataFolder = worldsFolder,
+            defaultConfig = defaultWorldConfig(world.environment),
+            serializer = WorldConfig.serializer(),
+            logger = logger,
+            clazz = WorldConfig::class,
+        ).loadOrCreateConfig()
+        val upgraded = upgradeDefaultFakeOres(loaded, world.environment)
+        if (upgraded !== loaded) {
+            saveWorld(world, upgraded)
+            logger.info("Updated stock fake ore presets for ${world.name}")
+        }
+        return upgraded
+    }
 
     fun saveWorld(world: World, config: WorldConfig) =
         writeConfigWithComments(worldFile(world), config, WorldConfig.serializer(), WorldConfig::class)

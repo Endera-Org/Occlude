@@ -45,6 +45,11 @@ async function main () {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxBot', version, auth: 'offline' })
   bot.on('kicked', r => console.log('kicked', JSON.stringify(r)))
   bot.on('error', e => console.log('bot error', e.message))
+  // Mineflayer accepts TAG_End here, but vanilla requires a compound in standalone updates.
+  let invalidTilePackets = 0
+  bot._client.on('tile_entity_data', packet => {
+    if (packet.nbtData?.type !== 'compound') invalidTilePackets++
+  })
   let leakedHiddenStand = false
   bot.on('entitySpawn', entity => {
     if (entity.name === 'armor_stand' && Math.abs(entity.position.x - 1001.5) < 1 && Math.abs(entity.position.z - 1025.5) < 1) leakedHiddenStand = true
@@ -97,6 +102,8 @@ async function main () {
   const after = scan()
 
   let fakes = 0, fakesExposed = 0, revealed = 0
+  let misplacedFakes = 0
+  const fakesByOre = {}
   const solid = (map, k) => { const n = map.get(k); return n && !['air', 'cave_air', 'water', 'lava', 'glow_lichen', 'pointed_dripstone'].includes(n) }
   for (const [k, n] of before) {
     const [kx, , kz] = k.split(',').map(Number)
@@ -105,6 +112,8 @@ async function main () {
     if (isOre(n) && !isOre(now)) {
       fakes++
       const [x, y, z] = k.split(',').map(Number)
+      fakesByOre[n] = (fakesByOre[n] || 0) + 1
+      if (n.endsWith('coal_ore') && y < 0 || n.endsWith('copper_ore') && y < -16 || n.endsWith('diamond_ore') && y > 16) misplacedFakes++
       const around = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(([a,b,c]) => `${x+a},${y+b},${z+c}`)
       const c = bot.entity.position.floored()
       if (Math.abs(x - c.x) >= 40 || Math.abs(z - c.z) >= 40 || y <= -60 || y >= 60) continue
@@ -117,6 +126,8 @@ async function main () {
   }
   check('fake ores exist in natural terrain', fakes > 0, `fakes=${fakes}`)
   check('fake ores are never next to air', fakesExposed === 0, `exposed=${fakesExposed}`)
+  check('stock fake ores respect ore-specific height ranges', misplacedFakes === 0, `misplaced=${misplacedFakes}`)
+  console.log('fake ores by type', JSON.stringify(fakesByOre))
   check('real ores were hidden in natural terrain', revealed > 0, `hidden real ores=${revealed}`)
 
   bot.chat('/antixray toggle')
@@ -175,6 +186,7 @@ async function main () {
   await sleep(3000)
   bot._client.removeListener('tile_entity_data', onTile)
   check('sign loaded during bypass receives its NBT after bypass ends', restoredSign)
+  check('standalone block entity updates always contain compound NBT', invalidTilePackets === 0, `invalid=${invalidTilePackets}`)
 
   bot.quit()
   await sleep(1000)

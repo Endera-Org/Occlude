@@ -51,12 +51,16 @@ data class FakeVein(
     @Comment("Only blocks of this material are turned into fake ore")
     val replace: String,
 
-    @Comment("Veins per chunk")
+    @Comment("Vein attempts per chunk; unsuitable rock and exposed positions are skipped")
     val veinCount: Int,
 
+    @Comment("Vein shape size, up to 64; actual block counts vary")
     val veinSize: Int,
     val minHeight: Int,
     val maxHeight: Int,
+
+    @Comment("Most common vein height, tapering towards min/max. Omit for uniform heights")
+    val peakHeight: Int? = null,
 )
 
 @Serializable

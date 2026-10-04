@@ -33,7 +33,6 @@ class EntityCuller(
 
     private class Target(
         val id: Int,
-        val alwaysVisible: Boolean,
         val minX: Double, val minY: Double, val minZ: Double,
         val maxX: Double, val maxY: Double, val maxZ: Double,
     )
@@ -83,7 +82,7 @@ class EntityCuller(
 
         val rates = settings.updateRate
         val expand = settings.boundingBoxExpansion
-        val targets = ArrayList<Target>()
+        var targets: ArrayList<Target>? = null
         val iterator = view.tracked.entries.iterator()
         while (iterator.hasNext()) {
             val (id, entity) = iterator.next()
@@ -105,19 +104,24 @@ class EntityCuller(
                 else -> rates.default
             }.coerceAtLeast(1)
             if (view.ticks % rate != 0L) continue
+            if (entity is Player && settings.playerOnlySneaking && !entity.isSneaking) {
+                withApplying { show(viewer, view, entity) }
+                continue
+            }
             val box = entity.boundingBox
-            targets += Target(
+            val list = targets ?: ArrayList<Target>().also { targets = it }
+            list += Target(
                 id = id,
-                alwaysVisible = entity is Player && settings.playerOnlySneaking && !entity.isSneaking,
                 minX = box.minX - expand, minY = box.minY - expand, minZ = box.minZ - expand,
                 maxX = box.maxX + expand, maxY = box.maxY + expand, maxZ = box.maxZ + expand,
             )
         }
-        if (targets.isEmpty() || !view.culling.compareAndSet(false, true)) return
+        val snapshot = targets ?: return
+        if (!view.culling.compareAndSet(false, true)) return
 
         pool.execute {
             try {
-                val (show, hide) = trace(view, eye, targets, settings.maxDistance)
+                val (show, hide) = trace(view, eye, snapshot, settings.maxDistance)
                 if (show.isNotEmpty() || hide.isNotEmpty()) {
                     viewer.scheduler.run(plugin, { apply(viewer, view, show, hide) }, null)
                 }
@@ -137,7 +141,7 @@ class EntityCuller(
             val dx = (t.minX + t.maxX) / 2 - eye.x
             val dy = (t.minY + t.maxY) / 2 - eye.y
             val dz = (t.minZ + t.maxZ) / 2 - eye.z
-            val visible = t.alwaysVisible || dx * dx + dy * dy + dz * dz <= maxSq &&
+            val visible = dx * dx + dy * dy + dz * dz <= maxSq &&
                 Raytracer.canSeeBox(occlusion, eye.x, eye.y, eye.z, t.minX, t.minY, t.minZ, t.maxX, t.maxY, t.maxZ)
             val hidden = t.id in view.hiddenEntities
             if (visible && hidden) show += t.id
@@ -155,10 +159,14 @@ class EntityCuller(
         }
         for (id in show) {
             val entity = view.tracked[id] ?: continue
-            if (!Bukkit.isOwnedByCurrentRegion(entity) || !view.hiddenEntities.remove(id)) continue
-            if (entity is Player) view.swallowInfoRemove -= entity.uniqueId
-            viewer.showEntity(plugin, entity)
+            if (Bukkit.isOwnedByCurrentRegion(entity)) show(viewer, view, entity)
         }
+    }
+
+    private fun show(viewer: Player, view: PlayerView, entity: Entity) {
+        if (!view.hiddenEntities.remove(entity.entityId)) return
+        if (entity is Player) view.swallowInfoRemove -= entity.uniqueId
+        viewer.showEntity(plugin, entity)
     }
 
     private fun hide(viewer: Player, view: PlayerView, entity: Entity) {

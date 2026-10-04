@@ -1,5 +1,8 @@
 package org.endera.rayedantixray.view
 
+import org.endera.rayedantixray.world.Kind
+import java.util.concurrent.atomic.AtomicLongArray
+
 /**
  * Blocks of one chunk whose real state we keep from the client, sorted by local index.
  * Arrays are replaced wholesale when entries are added, so readers on other threads
@@ -9,21 +12,75 @@ class HiddenBlocks(
     val pos: IntArray,
     val real: IntArray,
     val kind: ByteArray,
-    val flags: ByteArray,
+    private val flags: ByteArray,
 ) {
     val size get() = pos.size
+
+    // Netty is the only writer; atomic words publish candidate changes to trace workers.
+    private val candidates = AtomicLongArray((size + 63) ushr 6)
+    @Volatile private var candidateCount = 0
+    @Volatile var revealedCount = 0
+        private set
+
+    init {
+        for (i in pos.indices) {
+            if (flags[i].toInt() and (EXPOSED.toInt() or REVEALED.toInt()) != 0) updateCandidate(i, wasRevealed = false)
+        }
+    }
 
     fun indexOf(local: Int): Int = pos.binarySearch(local).let { if (it >= 0) it else -1 }
 
     fun has(index: Int, flag: Byte) = flags[index].toInt() and flag.toInt() != 0
 
     fun set(index: Int, flag: Byte, on: Boolean) {
-        flags[index] = if (on) (flags[index].toInt() or flag.toInt()).toByte()
+        val next = if (on) (flags[index].toInt() or flag.toInt()).toByte()
         else (flags[index].toInt() and flag.toInt().inv()).toByte()
+        if (next == flags[index]) return
+        val wasRevealed = traceable(index) && has(index, REVEALED)
+        flags[index] = next
+        updateCandidate(index, wasRevealed)
+    }
+
+    /** Reuses an existing entry for a new hidden block, clearing its old visibility. */
+    fun replace(index: Int, realState: Int, kindOf: Byte) {
+        val wasRevealed = traceable(index) && has(index, REVEALED)
+        real[index] = realState
+        kind[index] = kindOf
+        flags[index] = 0
+        updateCandidate(index, wasRevealed)
+    }
+
+    /** Visits exposed or revealed ores/tiles without scanning buried entries or allocating. */
+    internal inline fun forEachCandidate(action: (Int) -> Unit) {
+        if (candidateCount == 0) return
+        for (word in 0 until candidates.length()) {
+            var bits = candidates.get(word)
+            while (bits != 0L) {
+                val index = (word shl 6) + java.lang.Long.numberOfTrailingZeros(bits)
+                bits = bits and (bits - 1)
+                action(index)
+            }
+        }
+    }
+
+    private fun traceable(index: Int) = kind[index] != Kind.FAKE && !has(index, GONE)
+
+    private fun updateCandidate(index: Int, wasRevealed: Boolean) {
+        val traceable = traceable(index)
+        val revealed = traceable && has(index, REVEALED)
+        val candidate = traceable && (has(index, EXPOSED) || revealed)
+        val word = index ushr 6
+        val bit = 1L shl (index and 63)
+        val bits = candidates.get(word)
+        if (candidate != (bits and bit != 0L)) {
+            candidates.set(word, if (candidate) bits or bit else bits and bit.inv())
+            candidateCount += if (candidate) 1 else -1
+        }
+        if (revealed != wasRevealed) revealedCount += if (revealed) 1 else -1
     }
 
     /**
-     * A copy with [added] merged in, one allocation however many entries arrive. Positions already
+     * A copy with [added] merged in once for the whole batch. Positions already
      * present keep their current entry. New entries start with no flags.
      */
     fun merged(added: HiddenBlocks): HiddenBlocks {
