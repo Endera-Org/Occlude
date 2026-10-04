@@ -51,3 +51,7 @@ Every tick the player's eye position is snapshotted on their region thread. Work
 ```
 cd e2e && npm install && node e2e.js /path/to/server 26.1
 ```
+
+## License
+
+[MIT](LICENSE)
