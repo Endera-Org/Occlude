@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.endera.occlude.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "BlockEntityInfoMixin",
+    "ChunkMapAccessor",
+    "ClientboundBlockEntityDataPacketAccessor",
+    "ClientboundLevelChunkPacketDataMixin",
+    "ConnectionAccessor",
+    "PlayerListMixin",
+    "TrackedEntityAccessor",
+    "TrackedEntityMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

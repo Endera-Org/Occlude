@@ -6,8 +6,13 @@ const { Vec3 } = require('vec3')
 
 const serverDir = process.argv[2]
 const version = process.argv[3] || '26.1'
+// Paper and Fabric start from a jar, SERVER_JAR names it (paper.jar by default).
+// NeoForge starts from argument files instead, passed whole as SERVER_ARGS.
+const launch = process.env.SERVER_ARGS ? process.env.SERVER_ARGS.split(' ') : ['-jar', process.env.SERVER_JAR || 'paper.jar']
+// PORT must match server-port in server.properties; JAVA picks the runtime for older servers.
+const port = Number(process.env.PORT || 25599)
 const log = fs.createWriteStream(serverDir + '/e2e-server.log')
-const server = spawn('java', ['-Xmx3G', ...(process.env.JFR ? ['-XX:StartFlightRecording=filename=' + process.env.JFR + ',settings=profile'] : []), '-jar', 'paper.jar', 'nogui'], { cwd: serverDir })
+const server = spawn(process.env.JAVA || 'java', ['-Xmx3G', ...(process.env.JFR ? ['-XX:StartFlightRecording=filename=' + process.env.JFR + ',settings=profile'] : []), ...launch, 'nogui'], { cwd: serverDir })
 let serverOut = ''
 server.stdout.on('data', d => { serverOut += d; log.write(d) })
 server.stderr.on('data', d => log.write(d))
@@ -21,12 +26,25 @@ const waitFor = async (text, ms = 180000) => {
   }
 }
 
+// 1.21.2 to 1.21.5 servers still take sneaking from entity_action, but mineflayer only sends player_input there.
+const sneak = (bot, state) => {
+  bot.setControlState('sneak', state)
+  const actions = bot.registry.protocol.play.toServer.types.packet_entity_action[1][1].type[1].mappings
+  if (bot.supportFeature('newPlayerInputPacket') && Object.values(actions).includes('start_sneaking')) {
+    bot._client.write('entity_action', { entityId: bot.entity.id, actionId: state ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0 })
+  }
+}
+
 const results = []
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')) }
 
 async function main () {
   await waitFor('Done (')
   // Arena: a stone cube with a room, sealed pockets, ores and chests at known spots.
+  // Sign lines are JSON strings before 1.21.5 and text components after.
+  const [major, minor, patch = 0] = version.split('.').map(Number)
+  const legacyText = major === 1 && (minor < 21 || patch < 5)
+  const signLines = ['BYPASS', '', '', ''].map(t => legacyText ? `'{"text":"${t}"}'` : `{text:"${t}"}`).join(',')
   const build = [
     'forceload add 990 990 1040 1040',
     'fill 1000 -50 1000 1030 -20 1030 stone',
@@ -37,12 +55,12 @@ async function main () {
     'setblock 1001 -48 1001 diamond_ore', // C: fully buried
     'setblock 1015 -45 1020 chest', // D: chest in the room
     'setblock 1001 -44 1005 chest', // E: chest buried in stone
-    'setblock 1012 -45 1012 oak_sign{front_text:{messages:[{text:"BYPASS"},{text:""},{text:""},{text:""}]}}',
+    `setblock 1012 -45 1012 oak_sign{front_text:{messages:[${signLines}]}}`,
     'fill 1001 -44 1025 1001 -42 1025 air', // pocket for a hidden armor stand
     'summon armor_stand 1001.5 -44 1025.5 {NoGravity:1b,Tags:["hidden"]}',
     'summon armor_stand 1015.5 -45 1010.5 {NoGravity:1b,Tags:["shown"]}',
   ]
-  const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxBot', version, auth: 'offline' })
+  const bot = mineflayer.createBot({ host: '127.0.0.1', port, username: 'RaxBot', version, auth: 'offline' })
   bot.on('kicked', r => console.log('kicked', JSON.stringify(r)))
   bot.on('error', e => console.log('bot error', e.message))
   // Mineflayer accepts TAG_End here, but vanilla requires a compound in standalone updates.
@@ -152,17 +170,17 @@ async function main () {
 
   // A sneaking player in a sealed pocket must vanish as an entity but stay in the tab list.
   cmd('fill 1001 -44 1020 1001 -43 1020 air')
-  const sneaker = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'RaxSneak', version, auth: 'offline' })
+  const sneaker = mineflayer.createBot({ host: '127.0.0.1', port, username: 'RaxSneak', version, auth: 'offline' })
   sneaker.on('error', e => console.log('sneaker error', e.message))
   await new Promise(r => sneaker.once('spawn', r))
   cmd('gamemode creative RaxSneak'); cmd('tp RaxSneak 1001.5 -44 1020.5')
   await sleep(4000)
-  sneaker.setControlState('sneak', true)
+  sneak(sneaker, true)
   await sleep(2500)
   const sneakerEntity = () => Object.values(bot.entities).find(e => e.type === 'player' && e.username === 'RaxSneak')
   check('sneaking player behind walls is hidden', !sneakerEntity())
   check('hidden player stays in tab list', !!bot.players.RaxSneak, Object.keys(bot.players).join(','))
-  sneaker.setControlState('sneak', false)
+  sneak(sneaker, false)
   await sleep(2500)
   check('player shows again once standing', !!sneakerEntity())
   check('player still in tab list after reveal', !!bot.players.RaxSneak)

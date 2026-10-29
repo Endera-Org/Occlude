@@ -1,0 +1,19 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "occlude"
+version = "${version}"
+displayName = "Occlude"
+description = "Ray traced anti-xray and anti-ESP"
+authors = "EnderaDev"
+
+[[mixins]]
+config = "occlude.mixins.json"
+
+[[dependencies.occlude]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraft}"
+side = "BOTH"

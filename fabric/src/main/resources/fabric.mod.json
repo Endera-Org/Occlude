@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "occlude",
+  "version": "${version}",
+  "name": "Occlude",
+  "description": "Ray traced anti-xray and anti-ESP",
+  "authors": ["EnderaDev"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["org.endera.occlude.fabric.OccludeFabric"]
+  },
+  "mixins": ["occlude.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16",
+    "minecraft": "${minecraft}",
+    "fabric-api": "*"
+  }
+}
