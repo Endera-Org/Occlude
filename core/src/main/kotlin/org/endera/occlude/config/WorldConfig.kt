@@ -101,6 +101,9 @@ data class UpdateRate(
 data class TileSettings(
     val enabled: Boolean,
 
+    @Comment("Hidden block entities farther than this from the player stay hidden")
+    val maxRaytraceDistance: Double = 96.0,
+
     @Comment("Block sent in place of a hidden block entity")
     val replacementBlock: String,
 

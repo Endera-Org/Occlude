@@ -42,14 +42,25 @@ class SectionsData(
     }
 
     fun encode(): ByteArray {
+        // Writes only add palette entries, so the replaced states would still be listed and tell
+        // which hidden blocks a section holds. Edited sections get a palette of what they now contain.
+        views.forEachIndexed { i, view -> if (view?.owned == true) sections[i] = compacted(sections[i]) }
         val buffer = FriendlyByteBuf(Unpooled.buffer())
         for (section in sections) section.write(buffer)
         return ByteArray(buffer.readableBytes()).also(buffer::readBytes)
     }
 
+    private fun compacted(section: LevelChunkSection): LevelChunkSection {
+        val source = section.states
+        val states = source.recreate()
+        for (y in 0..15) for (z in 0..15) for (x in 0..15) states.getAndSetUnchecked(x, y, z, source.get(x, y, z))
+        return LevelChunkSection(states, section.biomes)
+    }
+
     private class Section(private val sections: Array<LevelChunkSection>, private val index: Int) : SectionData {
         private var section = sections[index]
-        private var owned = false
+        var owned = false
+            private set
 
         // Neighbouring blocks mostly share a state, so remember the last lookup instead of hashing each one.
         private var lastState: BlockState? = null

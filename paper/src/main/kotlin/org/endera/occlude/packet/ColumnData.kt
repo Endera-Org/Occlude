@@ -33,8 +33,23 @@ class ColumnData(var column: Column) : ChunkData<TileEntity> {
         }
     }
 
+    /**
+     * Rebuilds the palettes of edited sections. Writes only add palette entries, so the
+     * replaced states would still be listed and tell which hidden blocks a section holds.
+     */
+    fun compactPalettes() = sections.forEach { it?.compact() }
+
     private class Section(private val chunk: Chunk_v1_18) : SectionData {
         private val data = chunk.chunkData
+        private var edited = false
+
+        fun compact() {
+            if (!edited || data.palette is GlobalPalette) return
+            val fresh = data.paletteType.create()
+            for (y in 0..15) for (z in 0..15) for (x in 0..15) fresh.set(x, y, z, data.get(x, y, z))
+            data.palette = fresh.palette
+            data.storage = fresh.storage
+        }
 
         override fun palette(): IntArray? {
             val palette = data.palette
@@ -43,6 +58,9 @@ class ColumnData(var column: Column) : ChunkData<TileEntity> {
 
         override fun get(index: Int): Int = data.get(index and 15, (index shr 8) and 15, (index shr 4) and 15)
 
-        override fun set(index: Int, state: Int) = chunk.set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state)
+        override fun set(index: Int, state: Int) {
+            edited = true
+            chunk.set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state)
+        }
     }
 }

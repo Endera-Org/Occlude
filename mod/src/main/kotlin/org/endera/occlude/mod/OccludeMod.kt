@@ -101,8 +101,11 @@ class OccludeMod(val server: MinecraftServer, configDir: Path) {
     /** Points every player at their world's current profile and fixes up what they were sent. */
     private fun refreshViews() {
         for (view in views.values) {
-            view.profile = view.profile?.let { profiles[it.worldName] }
-            view.runInLoop { obfuscator.resync(view) }
+            // On the netty thread, where dimension changes reset the profile, so this can't undo one.
+            view.runInLoop {
+                view.profile = view.profile?.let { profiles[it.worldName] }
+                obfuscator.resync(view)
+            }
         }
     }
 

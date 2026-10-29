@@ -6,10 +6,12 @@ import com.github.retrooper.packetevents.event.PacketSendEvent
 import com.github.retrooper.packetevents.event.UserDisconnectEvent
 import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity
+import com.github.retrooper.packetevents.wrapper.PacketWrapper
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockAction
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockEntityData
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerChunkData
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntitySoundEffect
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerJoinGame
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove
@@ -51,6 +53,10 @@ class PacketHandler(
 
             else -> {
                 val view = event.user.uuid?.let(views::get) ?: return
+                if (view.hiddenEntities.isNotEmpty() && entityOf(event)?.let(view.hiddenEntities::contains) == true) {
+                    event.isCancelled = true
+                    return
+                }
                 val profile = view.profile ?: return
                 handleWorldPacket(event, view, profile)
             }
@@ -70,6 +76,7 @@ class PacketHandler(
                 val data = ColumnData(packet.column)
                 val batch = view.batch()
                 if (obfuscator.onChunk(view, profile, data, batch)) {
+                    data.compactPalettes()
                     packet.column = data.column
                     event.markForReEncode(true)
                 }
@@ -134,7 +141,26 @@ class PacketHandler(
         if (!batch.isEmpty) event.postTasks += Runnable { batch.send() }
     }
 
-    /** Hiding a player with hideEntity also drops them from the tab list, which we undo here. */
+    /** The entity a packet is about, for every packet that needs the entity spawned on the client. */
+    private fun entityOf(event: PacketSendEvent): Int? = when (event.packetType) {
+        PacketType.Play.Server.SPAWN_ENTITY, PacketType.Play.Server.SPAWN_EXPERIENCE_ORB,
+        PacketType.Play.Server.ENTITY_ANIMATION, PacketType.Play.Server.ENTITY_METADATA,
+        PacketType.Play.Server.ENTITY_EQUIPMENT, PacketType.Play.Server.ENTITY_VELOCITY,
+        PacketType.Play.Server.ENTITY_HEAD_LOOK, PacketType.Play.Server.ENTITY_ROTATION,
+        PacketType.Play.Server.ENTITY_RELATIVE_MOVE, PacketType.Play.Server.ENTITY_RELATIVE_MOVE_AND_ROTATION,
+        PacketType.Play.Server.ENTITY_TELEPORT, PacketType.Play.Server.ENTITY_POSITION_SYNC,
+        PacketType.Play.Server.ENTITY_EFFECT, PacketType.Play.Server.REMOVE_ENTITY_EFFECT,
+        PacketType.Play.Server.UPDATE_ATTRIBUTES, PacketType.Play.Server.SET_PASSENGERS,
+        PacketType.Play.Server.COLLECT_ITEM, PacketType.Play.Server.DAMAGE_EVENT,
+        PacketType.Play.Server.HURT_ANIMATION, PacketType.Play.Server.PROJECTILE_POWER,
+        PacketType.Play.Server.MOVE_MINECART -> PacketWrapper<Nothing>(event, false).readVarInt()
+        PacketType.Play.Server.ENTITY_STATUS, PacketType.Play.Server.ATTACH_ENTITY ->
+            PacketWrapper<Nothing>(event, false).readInt()
+        PacketType.Play.Server.ENTITY_SOUND_EFFECT -> WrapperPlayServerEntitySoundEffect(event).entityId
+        else -> null
+    }
+
+    /** Revealing a player with a hideEntity and showEntity pair drops them from the tab list, which we undo here. */
     private fun swallowInfoRemove(event: PacketSendEvent) {
         val view = event.user.uuid?.let(views::get) ?: return
         if (view.swallowInfoRemove.isEmpty()) return

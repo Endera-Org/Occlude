@@ -1,5 +1,6 @@
 package org.endera.occlude.entity
 
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities
 import org.endera.occlude.view.Eye
 import org.endera.occlude.view.PaperView
 import org.endera.occlude.view.ViewRegistry
@@ -18,9 +19,10 @@ import java.util.concurrent.ExecutorService
 import java.util.logging.Level
 
 /**
- * Anti-ESP: entities the viewer has no line of sight to are hidden with Paper's
- * hideEntity. Initial tracking is cancelled and hidden before any spawn is sent;
- * workers then decide when to reveal it. Later hide and show run on the viewer's thread.
+ * Anti-ESP: entities the viewer has no line of sight to are removed from their client only.
+ * The server keeps them paired, so Bukkit visibility, projectile hits and sounds stay vanilla;
+ * [org.endera.occlude.packet.PacketHandler] drops their packets while hidden. Hiding and
+ * revealing run on the viewer's thread, the decision on trace workers.
  */
 class EntityCuller(
     private val plugin: Plugin,
@@ -30,20 +32,19 @@ class EntityCuller(
     /** Set while we call hide/showEntity, whose own track events we ignore. */
     private val applying = ThreadLocal.withInitial { false }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    /** Fires before the spawn packets go out, so a hidden entity never reaches the client. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTrack(event: PlayerTrackEntityEvent) {
         if (applying.get()) return
         val view = views[event.player.uniqueId] ?: return
         val profile = view.profile ?: return
         val entity = event.entity
-        if (entity.type.key.toString() !in profile.cullTypes) return
+        // Entities hidden by default belong to other plugins' per-player visibility, e.g. NPCs.
+        if (!entity.isVisibleByDefault || entity.type.key.toString() !in profile.cullTypes) return
         view.tracked[entity.entityId] = entity
-        if (!profile.config.entities.enabled || view.bypass) return
-
-        // Cancelling alone leaves Paper's seenBy entry in place, allowing position updates.
-        // hideEntity removes that entry without removing the entity from the world.
-        event.isCancelled = true
-        withApplying { hide(event.player, view, entity) }
+        val settings = profile.config.entities
+        if (!settings.enabled || view.bypass || entity is Player && settings.playerOnlySneaking && !entity.isSneaking) return
+        view.hiddenEntities += entity.entityId
     }
 
     @EventHandler
@@ -61,7 +62,8 @@ class EntityCuller(
 
     /** Runs on the viewer's region thread every tick. */
     fun tick(viewer: Player, view: PaperView, eye: Eye) {
-        val settings = view.profile?.config?.entities ?: return
+        val profile = view.profile ?: return
+        val settings = profile.config.entities
         val moving = EntityTrace.moved(view, eye)
 
         if (!settings.enabled || view.bypass) {
@@ -76,15 +78,17 @@ class EntityCuller(
         val iterator = view.tracked.entries.iterator()
         while (iterator.hasNext()) {
             val (id, entity) = iterator.next()
-            // On Folia even reading an entity from another region throws. Hidden ones wait until
-            // they can be shown again, visible ones are simply forgotten.
-            if (!Bukkit.isOwnedByCurrentRegion(entity)) {
-                if (id !in view.hiddenEntities) iterator.remove()
-                continue
-            }
+            // On Folia even reading an entity from another region throws. It keeps its current
+            // state until it is ours again or vanilla untracks it.
+            if (!Bukkit.isOwnedByCurrentRegion(entity)) continue
             if (!entity.isValid || entity.world != viewer.world) {
                 iterator.remove()
-                if (view.hiddenEntities.remove(id)) withApplying { viewer.showEntity(plugin, entity) }
+                view.hiddenEntities.remove(id)
+                continue
+            }
+            if (entity.type.key.toString() !in profile.cullTypes) {
+                iterator.remove()
+                reveal(viewer, view, entity)
                 continue
             }
             val rate = when {
@@ -95,7 +99,7 @@ class EntityCuller(
             }.coerceAtLeast(1)
             if (view.ticks % rate != 0L) continue
             if (entity is Player && settings.playerOnlySneaking && !entity.isSneaking) {
-                withApplying { show(viewer, view, entity) }
+                reveal(viewer, view, entity)
                 continue
             }
             val box = entity.boundingBox
@@ -123,40 +127,58 @@ class EntityCuller(
         }
     }
 
-    private fun apply(viewer: Player, view: PaperView, show: List<Int>, hide: List<Int>) = withApplying {
-        if (view.bypass || view.profile?.config?.entities?.enabled != true) return@withApplying
-        for (id in hide) {
-            val entity = view.tracked[id] ?: continue
-            if (!Bukkit.isOwnedByCurrentRegion(entity)) continue
-            hide(viewer, view, entity)
-        }
+    private fun apply(viewer: Player, view: PaperView, show: List<Int>, hide: List<Int>) {
+        if (view.bypass || view.profile?.config?.entities?.enabled != true) return
+        for (id in hide) if (view.tracked.containsKey(id)) hide(view, id)
         for (id in show) {
             val entity = view.tracked[id] ?: continue
-            if (Bukkit.isOwnedByCurrentRegion(entity)) show(viewer, view, entity)
+            if (Bukkit.isOwnedByCurrentRegion(entity)) reveal(viewer, view, entity)
         }
     }
 
-    private fun show(viewer: Player, view: PaperView, entity: Entity) {
-        if (!view.hiddenEntities.remove(entity.entityId)) return
-        if (entity is Player) view.swallowInfoRemove -= entity.uniqueId
-        viewer.showEntity(plugin, entity)
+    private fun hide(view: PaperView, id: Int) {
+        // Packets of the entity already queued behind this one are dropped once the id is in the set.
+        if (view.hiddenEntities.add(id)) view.user.sendPacket(WrapperPlayServerDestroyEntities(id))
     }
 
-    private fun hide(viewer: Player, view: PaperView, entity: Entity) {
-        if (!view.hiddenEntities.add(entity.entityId)) return
-        if (entity is Player) view.swallowInfoRemove += entity.uniqueId
-        viewer.hideEntity(plugin, entity)
+    /**
+     * Sends a hidden entity to the client again. Paper can't resend an entity on its own, but a
+     * hide and show pair re-pairs it with fresh spawn data. Both entity and viewer must be ours.
+     */
+    private fun reveal(viewer: Player, view: PaperView, entity: Entity) {
+        if (!view.hiddenEntities.remove(entity.entityId)) return
+        // The pair removes and re-adds players in the tab list; only a visible one gets that removal.
+        if (entity is Player && viewer.canSee(entity)) view.swallowInfoRemove += entity.uniqueId
+        withApplying {
+            viewer.hideEntity(plugin, entity)
+            viewer.showEntity(plugin, entity)
+        }
     }
 
     /** Shows everything we hid from [viewer], e.g. when culling gets disabled. Region thread only. */
-    fun showAll(viewer: Player, view: PaperView) = withApplying {
+    fun showAll(viewer: Player, view: PaperView) {
         for (id in view.hiddenEntities.toList()) {
-            val entity: Entity? = view.tracked[id]
-            if (entity != null && !Bukkit.isOwnedByCurrentRegion(entity)) continue
+            val entity = view.tracked[id]
+            if (entity == null) view.hiddenEntities.remove(id)
+            else if (Bukkit.isOwnedByCurrentRegion(entity)) reveal(viewer, view, entity)
+        }
+    }
+
+    /**
+     * Gives players back what we hid from them when the plugin shuts down. Blocks are resent from
+     * the netty threads; entities only where this thread owns both sides, and only players, since
+     * Paper refuses hideEntity from a disabled plugin and the plugin-less variant covers players only.
+     */
+    @Suppress("DEPRECATION")
+    fun restore(viewer: Player, view: PaperView) {
+        for (id in view.hiddenEntities.toList()) {
+            val entity = view.tracked[id] as? Player ?: continue
+            if (!Bukkit.isOwnedByCurrentRegion(viewer) || !Bukkit.isOwnedByCurrentRegion(entity)) continue
             view.hiddenEntities.remove(id)
-            if (entity == null) continue
-            if (entity is Player) view.swallowInfoRemove -= entity.uniqueId
-            viewer.showEntity(plugin, entity)
+            withApplying {
+                viewer.hidePlayer(entity)
+                viewer.showPlayer(entity)
+            }
         }
     }
 

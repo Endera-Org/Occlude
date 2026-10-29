@@ -4,7 +4,7 @@ package org.endera.occlude.block
 interface BlockStates {
     val size: Int
 
-    /** Blocks that fully stop a ray, by state id. */
+    /** Opaque full cubes, the blocks that fully stop a ray, by state id. */
     val occluding: BooleanArray
 
     /** `namespace:path` of the block a state belongs to, null for unused ids. */

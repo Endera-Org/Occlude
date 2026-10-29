@@ -44,7 +44,10 @@ class WorldProfile(
     val oresEnabled get() = config.ores.enabled
     val tilesEnabled get() = config.tiles.enabled
     val fakesEnabled get() = config.fakeOres.enabled && veins.isNotEmpty()
-    val traceDistance get() = config.ores.maxRaytraceDistance
+    /** How far hidden blocks of [kind] are traced; beyond that they stay hidden. */
+    fun traceDistance(kind: Byte): Double =
+        if (kind == Kind.TILE) config.tiles.maxRaytraceDistance else config.ores.maxRaytraceDistance
+    val maxTraceDistance get() = maxOf(config.ores.maxRaytraceDistance, config.tiles.maxRaytraceDistance)
     val updateRadius get() = config.ores.updateRadius.coerceIn(1, 4)
 
     fun kindOf(state: Int, y: Int): Byte = when {

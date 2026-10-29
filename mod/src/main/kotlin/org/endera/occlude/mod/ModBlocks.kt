@@ -1,8 +1,12 @@
 package org.endera.occlude.mod
 
 import net.minecraft.commands.arguments.blocks.BlockStateParser
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.world.level.EmptyBlockGetter
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.SupportType
 import net.minecraft.world.level.block.state.BlockState
 import org.endera.occlude.block.BlockStates
 
@@ -14,8 +18,14 @@ class ModBlocks : BlockStates {
 
     override val size get() = states.size
 
-    // Same rule as Paper's BlockData.isOccluding.
-    override val occluding = BooleanArray(states.size) { states[it].canOcclude() }
+    // Same rule as PaperBlocks: canOcclude alone also covers slabs, stairs, fences and carpets.
+    // A modded shape that can't be computed without a world counts as see-through.
+    override val occluding = BooleanArray(states.size) { i ->
+        val state = states[i]
+        state.canOcclude() && runCatching {
+            Direction.entries.all { state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, it, SupportType.FULL) }
+        }.getOrDefault(false)
+    }
 
     override fun blockId(state: Int): String? = ids.getOrNull(state)
 

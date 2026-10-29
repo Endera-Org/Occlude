@@ -81,6 +81,13 @@ class Occlude : JavaPlugin(), Listener {
     override fun onDisable() {
         packetListener?.let(PacketEvents.getAPI().eventManager::unregisterListener)
         if (::pool.isInitialized) pool.shutdownNow()
+        if (!::culler.isInitialized) return
+        for (player in server.onlinePlayers) {
+            val view = views[player.uniqueId] ?: continue
+            view.bypass = true
+            view.runInLoop { obfuscator.resync(view) }
+            culler.restore(player, view)
+        }
     }
 
     fun reload() {
@@ -95,8 +102,11 @@ class Occlude : JavaPlugin(), Listener {
     /** Points every player at their world's current profile and fixes up what they were sent. */
     fun refreshViews() {
         for (view in views.all()) {
-            view.profile = view.profile?.let { profiles[it.worldName] }
-            view.runInLoop { obfuscator.resync(view) }
+            // On the netty thread, where dimension changes reset the profile, so this can't undo one.
+            view.runInLoop {
+                view.profile = view.profile?.let { profiles[it.worldName] }
+                obfuscator.resync(view)
+            }
         }
     }
 

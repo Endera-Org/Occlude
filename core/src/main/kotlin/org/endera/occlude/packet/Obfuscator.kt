@@ -98,7 +98,6 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
         // Held back border fakes count as revealed: the client still has the real block.
         for (local in chunk.borderFakes.keys) hidden.set(hidden.indexOf(local), REVEALED, true)
         view.chunks[ChunkView.key(chunk.x, chunk.z)] = chunk
-        view.dirty = true
         view.withOcclusion { occlusion ->
             for (i in 0 until hidden.size) {
                 if (view.bypass) hidden.set(i, REVEALED, true)
@@ -107,6 +106,8 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
             refreshBorders(view, chunk, occlusion)
             placeBorderFakes(view, chunk, occlusion, batch)
         }
+        // Only now, so a trace already running can't use up the flag before this chunk's exposure is known.
+        view.dirty = true
         if (hidden.size == 0) return false
         val removed = cacheHiddenTiles(packet, chunk)
         if (view.bypass) return false
@@ -242,7 +243,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                 val index = hidden.indexOf(chunk.local(x and 15, y, z and 15))
                 val exposed = isExposed(occlusion, chunk, hidden.pos[index])
                 hidden.set(index, EXPOSED, exposed)
-                if (view.bypass || exposed && canSee(view, profile, occlusion, x, y, z)) {
+                if (view.bypass || exposed && canSee(view, profile, hidden.kind[index], occlusion, x, y, z)) {
                     hidden.set(index, REVEALED, true)
                 } else {
                     changes.state[i] = profile.hiddenState(hidden.kind[index], y, changes.state[i])
@@ -288,7 +289,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                 if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) != 1) continue
                 val exposed = isExposed(occlusion, chunk, local)
                 hidden.set(i, EXPOSED, exposed)
-                if (exposed && !hidden.has(i, REVEALED) && canSee(view, profile, occlusion, bx, by, bz)) {
+                if (exposed && !hidden.has(i, REVEALED) && canSee(view, profile, hidden.kind[i], occlusion, bx, by, bz)) {
                     hidden.set(i, REVEALED, true)
                     reveal(batch, chunk, hidden, i, bx, by, bz)
                 }
@@ -374,12 +375,12 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
         if (hidden.kind[i] == Kind.TILE) chunk.tiles[hidden.pos[i]]?.let { batch.tile(x, y, z, it) }
     }
 
-    private fun canSee(view: PlayerView<T>, profile: WorldProfile, occlusion: OcclusionSource, x: Int, y: Int, z: Int): Boolean {
+    private fun canSee(view: PlayerView<T>, profile: WorldProfile, kind: Byte, occlusion: OcclusionSource, x: Int, y: Int, z: Int): Boolean {
         val eye = view.eye?.takeIf { it.worldName == profile.worldName } ?: return false
         val dx = x + 0.5 - eye.x
         val dy = y + 0.5 - eye.y
         val dz = z + 0.5 - eye.z
-        val max = profile.traceDistance
+        val max = profile.traceDistance(kind)
         return dx * dx + dy * dy + dz * dz <= max * max && Raytracer.canSeeBlock(occlusion, eye.x, eye.y, eye.z, x, y, z)
     }
 

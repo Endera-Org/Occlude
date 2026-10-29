@@ -79,6 +79,7 @@ entities:
 
 tiles:
   enabled: true
+  max-raytrace-distance: 96.0
   replacement-block: AIR
   tile-entities: [CHEST, BARREL, SPAWNER, SHULKER_BOX, SIGN]
   blacklist: [CAMPFIRE, SOUL_CAMPFIRE]

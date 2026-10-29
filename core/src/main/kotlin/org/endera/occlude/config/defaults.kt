@@ -83,12 +83,10 @@ private val cullEntities = listOf(
     "ENDERMAN", "BLAZE", "WITCH",
 )
 
+// Blocks that hold items or text, plus spawners. Decorative ones would leave holes in builds at a distance.
 private val tileBlocks = listOf(
-    "BEACON", "BREWING_STAND", "CHEST", "COMMAND_BLOCK", "STRUCTURE_BLOCK", "COMPARATOR", "CONDUIT",
-    "DAYLIGHT_DETECTOR", "DISPENSER", "DROPPER", "ENCHANTING_TABLE", "END_PORTAL_FRAME", "FURNACE", "LECTERN",
-    "HOPPER", "JUKEBOX", "NOTE_BLOCK", "REPEATER", "CRAFTING_TABLE", "BARREL", "BELL", "JIGSAW", "BEEHIVE",
-    "SCULK_SENSOR", "SCULK_CATALYST", "SCULK_SHRIEKER", "CHISELED_BOOKSHELF", "DECORATED_POT", "SMOKER",
-    "CRAFTER", "SPAWNER", "VAULT", "PISTON", "SHULKER_BOX", "SIGN", "BANNER", "HEAD", "SKULL", "BED",
+    "CHEST", "BARREL", "SHULKER_BOX", "HOPPER", "DISPENSER", "DROPPER", "CRAFTER", "FURNACE", "SMOKER",
+    "BREWING_STAND", "CHISELED_BOOKSHELF", "DECORATED_POT", "JUKEBOX", "LECTERN", "SIGN", "SPAWNER", "VAULT",
 )
 
 private fun entities() = EntitySettings(

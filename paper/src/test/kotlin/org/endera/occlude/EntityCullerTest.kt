@@ -2,11 +2,11 @@ package org.endera.occlude
 
 import com.github.retrooper.packetevents.protocol.player.User
 import io.papermc.paper.event.player.PlayerTrackEntityEvent
-import io.papermc.paper.event.player.PlayerUntrackEntityEvent
 import org.bukkit.Bukkit
 import org.bukkit.Server
 import org.bukkit.World
 import org.bukkit.entity.ArmorStand
+import org.bukkit.entity.EntityType
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
@@ -16,7 +16,7 @@ import org.endera.occlude.entity.EntityCuller
 import org.endera.occlude.view.ViewRegistry
 import org.endera.occlude.view.Eye
 import org.endera.occlude.world.WorldProfile
-import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.times
@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
 
 class EntityCullerTest {
     @Test
-    fun `non sneaking players show directly while sneaking players still enter the trace worker`() {
+    fun `non sneaking players are revealed with a hide and show pair while sneaking players enter the trace worker`() {
         val plugin = mock(Plugin::class.java)
         val viewer = mock(Player::class.java)
         val user = mock(User::class.java)
@@ -45,7 +45,9 @@ class EntityCullerTest {
         `when`(target.entityId).thenReturn(42)
         `when`(target.isValid).thenReturn(true)
         `when`(target.world).thenReturn(world)
+        `when`(target.type).thenReturn(EntityType.PLAYER)
         `when`(viewer.world).thenReturn(world)
+        `when`(viewer.canSee(target)).thenReturn(true)
         `when`(server.isOwnedByCurrentRegion(target)).thenReturn(true)
         val views = ViewRegistry()
         val view = views.getOrCreate(user)
@@ -59,7 +61,6 @@ class EntityCullerTest {
         )
         view.tracked[42] = target
         view.hiddenEntities += 42
-        view.swallowInfoRemove += uuid
         val culler = EntityCuller(plugin, pool, views)
 
         // The Bukkit singleton delegates Folia ownership checks to this test server.
@@ -71,11 +72,15 @@ class EntityCullerTest {
             culler.tick(viewer, view, eye)
             culler.tick(viewer, view, eye)
 
+            val order = inOrder(viewer)
+            order.verify(viewer).hideEntity(plugin, target)
+            order.verify(viewer).showEntity(plugin, target)
             verify(viewer, times(1)).showEntity(plugin, target)
             verify(target, never()).boundingBox
             verify(pool, never()).execute(org.mockito.ArgumentMatchers.any(Runnable::class.java))
             assertFalse(42 in view.hiddenEntities)
-            assertFalse(uuid in view.swallowInfoRemove)
+            // The pair's tab list removal is swallowed by the packet handler.
+            assertTrue(uuid in view.swallowInfoRemove)
 
             `when`(target.isSneaking).thenReturn(true)
             `when`(target.boundingBox).thenReturn(BoundingBox(4.0, 0.0, 4.0, 5.0, 2.0, 5.0))
@@ -88,7 +93,7 @@ class EntityCullerTest {
     }
 
     @Test
-    fun `initial tracking is cancelled and untracked before spawn while retaining our target`() {
+    fun `initial tracking hides the entity from packets only, leaving Bukkit visibility alone`() {
         val plugin = mock(Plugin::class.java)
         val viewer = mock(Player::class.java)
         val user = mock(User::class.java)
@@ -97,7 +102,8 @@ class EntityCullerTest {
         `when`(viewer.uniqueId).thenReturn(uuid)
         `when`(user.uuid).thenReturn(uuid)
         `when`(entity.entityId).thenReturn(42)
-        `when`(entity.type).thenReturn(org.bukkit.entity.EntityType.ARMOR_STAND)
+        `when`(entity.type).thenReturn(EntityType.ARMOR_STAND)
+        `when`(entity.isVisibleByDefault).thenReturn(true)
         val views = ViewRegistry()
         val view = views.getOrCreate(user)
         view.profile = WorldProfile(
@@ -105,23 +111,27 @@ class EntityCullerTest {
             booleanArrayOf(), booleanArrayOf(), IntArray(16), 0, emptyList(), setOf("minecraft:armor_stand"),
         )
         val culler = EntityCuller(plugin, mock(ExecutorService::class.java), views)
-        // Paper synchronously emits an untrack event when hideEntity removes its tracker entry.
-        doAnswer { culler.onUntrack(PlayerUntrackEntityEvent(viewer, entity)); null }
-            .`when`(viewer).hideEntity(plugin, entity)
         val event = PlayerTrackEntityEvent(viewer, entity)
 
         culler.onTrack(event)
 
-        assertTrue(event.isCancelled)
-        verify(viewer).hideEntity(plugin, entity)
+        assertFalse(event.isCancelled)
+        verify(viewer, never()).hideEntity(plugin, entity)
         assertSame(entity, view.tracked[42])
         assertTrue(42 in view.hiddenEntities)
 
-        // Bypass permits new entities immediately, without cancelling their spawn.
+        // Bypass permits new entities immediately.
+        view.hiddenEntities.clear()
         view.bypass = true
-        val bypassEvent = PlayerTrackEntityEvent(viewer, entity)
-        culler.onTrack(bypassEvent)
-        assertFalse(bypassEvent.isCancelled)
-        verify(viewer, times(1)).hideEntity(plugin, entity)
+        culler.onTrack(PlayerTrackEntityEvent(viewer, entity))
+        assertFalse(42 in view.hiddenEntities)
+
+        // Entities other plugins hide by default are theirs to manage.
+        view.bypass = false
+        view.tracked.clear()
+        `when`(entity.isVisibleByDefault).thenReturn(false)
+        culler.onTrack(PlayerTrackEntityEvent(viewer, entity))
+        assertTrue(view.tracked.isEmpty())
+        assertFalse(42 in view.hiddenEntities)
     }
 }

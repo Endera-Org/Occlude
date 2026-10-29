@@ -31,36 +31,47 @@ class BlockTracer<T>(private val pool: ExecutorService, private val obfuscator: 
         view.dirty = false
         view.tracedEye = eye
         pool.execute {
+            var handedOff = false
             try {
-                trace(view, eye)
+                handedOff = trace(view, eye)
             } catch (e: Exception) {
                 logger.log(Level.WARNING, "Block trace failed for ${view.uuid}", e)
+            } finally {
+                if (!handedOff) view.tracing.set(false)
+            }
+        }
+    }
+
+    /**
+     * Returns true when results went to the netty thread, which ends the trace once they are applied.
+     * Until then no newer trace starts, so stale results can't land after fresher ones.
+     */
+    private fun trace(view: PlayerView<T>, eye: Eye): Boolean {
+        val profile = view.profile?.takeIf { it.worldName == eye.worldName } ?: return false
+        if (view.bypass) return false
+        val results = view.withOcclusion { occlusion -> collect(view, profile, eye, occlusion) }
+        if (results.isEmpty()) return false
+        view.runInLoop {
+            try {
+                // A reload can reveal blocks while this worker still holds the old policy.
+                if (view.profile !== profile) {
+                    view.dirty = true
+                    return@runInLoop
+                }
+                val batch = view.batch()
+                for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
+                batch.send()
             } finally {
                 view.tracing.set(false)
             }
         }
-    }
-
-    private fun trace(view: PlayerView<T>, eye: Eye) {
-        val profile = view.profile?.takeIf { it.worldName == eye.worldName } ?: return
-        if (view.bypass) return
-        val results = view.withOcclusion { occlusion -> collect(view, profile, eye, occlusion) }
-        if (results.isEmpty()) return
-        view.runInLoop {
-            // A reload can reveal blocks while this worker still holds the old policy.
-            if (view.profile !== profile) {
-                view.dirty = true
-                return@runInLoop
-            }
-            val batch = view.batch()
-            for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
-            batch.send()
-        }
+        return true
     }
 
     internal fun collect(view: PlayerView<T>, profile: WorldProfile, eye: Eye, occlusion: OcclusionSource): List<Result<T>> {
-        val max = profile.traceDistance
-        val maxSq = max * max
+        val maxSq = profile.maxTraceDistance.let { it * it }
+        val oreSq = profile.traceDistance(Kind.ORE).let { it * it }
+        val tileSq = profile.traceDistance(Kind.TILE).let { it * it }
         val results = ArrayList<Result<T>>()
 
         for (chunk in view.chunks.values) {
@@ -88,7 +99,7 @@ class BlockTracer<T>(private val pool: ExecutorService, private val obfuscator: 
                     val dx = x + 0.5 - eye.x
                     val dy = y + 0.5 - eye.y
                     val dz = z + 0.5 - eye.z
-                    dx * dx + dy * dy + dz * dz <= maxSq &&
+                    dx * dx + dy * dy + dz * dz <= (if (kind == Kind.TILE) tileSq else oreSq) &&
                         Raytracer.canSeeBlock(occlusion, eye.x, eye.y, eye.z, x, y, z)
                 }
                 if (visible == revealed) return@forEachCandidate
