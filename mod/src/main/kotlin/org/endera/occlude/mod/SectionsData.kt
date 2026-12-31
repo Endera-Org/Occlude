@@ -11,8 +11,8 @@ import org.endera.occlude.packet.SectionData
 
 /**
  * A chunk packet seen through the section copies taken when it was built (see
- * `ClientboundLevelChunkPacketDataMixin`). Edits go into the copies; [encode] turns them
- * back into the packet's section buffer with vanilla's own writer.
+ * `ClientboundLevelChunkPacketDataMixin`). A packet and its snapshot can be shared by multiple
+ * viewers. Only this viewer's edits go into [encode], leaving the original palette untouched.
  */
 class SectionsData(
     override val x: Int,
@@ -29,7 +29,7 @@ class SectionsData(
 
     override val sectionCount get() = sections.size
 
-    override fun section(index: Int): SectionData = views[index] ?: Section(sections, index).also { views[index] = it }
+    override fun section(index: Int): SectionData = views[index] ?: Section(sections[index]).also { views[index] = it }
 
     override val tileCount get() = infos.size
     override fun tileX(index: Int) = (infos[index].occludePackedXZ() shr 4) and 15
@@ -42,25 +42,17 @@ class SectionsData(
     }
 
     fun encode(): ByteArray {
-        // Writes only add palette entries, so the replaced states would still be listed and tell
-        // which hidden blocks a section holds. Edited sections get a palette of what they now contain.
-        views.forEachIndexed { i, view -> if (view?.owned == true) sections[i] = compacted(sections[i]) }
         val buffer = FriendlyByteBuf(Unpooled.buffer())
-        for (section in sections) section.write(buffer)
-        return ByteArray(buffer.readableBytes()).also(buffer::readBytes)
+        try {
+            for (i in sections.indices) (views[i]?.edited() ?: sections[i]).write(buffer)
+            return ByteArray(buffer.readableBytes()).also(buffer::readBytes)
+        } finally {
+            buffer.release()
+        }
     }
 
-    private fun compacted(section: LevelChunkSection): LevelChunkSection {
-        val source = section.states
-        val states = source.recreate()
-        for (y in 0..15) for (z in 0..15) for (x in 0..15) states.getAndSetUnchecked(x, y, z, source.get(x, y, z))
-        return LevelChunkSection(states, section.biomes)
-    }
-
-    private class Section(private val sections: Array<LevelChunkSection>, private val index: Int) : SectionData {
-        private var section = sections[index]
-        var owned = false
-            private set
+    private class Section(private val section: LevelChunkSection) : SectionData {
+        private var edits: Array<BlockState?>? = null
 
         // Neighbouring blocks mostly share a state, so remember the last lookup instead of hashing each one.
         private var lastState: BlockState? = null
@@ -73,7 +65,7 @@ class SectionsData(
         }
 
         override fun get(index: Int): Int {
-            val state = section.getBlockState(index and 15, (index shr 8) and 15, (index shr 4) and 15)
+            val state = edits?.get(index) ?: section.getBlockState(index and 15, (index shr 8) and 15, (index shr 4) and 15)
             if (state !== lastState) {
                 lastState = state
                 lastId = Block.getId(state)
@@ -82,12 +74,22 @@ class SectionsData(
         }
 
         override fun set(index: Int, state: Int) {
-            if (!owned) {
-                section = writable(section)
-                sections[this.index] = section
-                owned = true
+            val overlay = edits ?: arrayOfNulls<BlockState>(4096).also { edits = it }
+            overlay[index] = Block.stateById(state)
+        }
+
+        /** Rebuild directly from the final states. Never resize a copied palette (it may still
+         * point at the live server container on 1.21.1) or retain replaced states as stale entries. */
+        fun edited(): LevelChunkSection? {
+            val overlay = edits ?: return null
+            val source = section.states
+            // recreate() would copy the old palette's first entry, even if it is now hidden.
+            val states = blockPalette(overlay[0] ?: source.get(0, 0, 0))
+            var index = 0
+            for (y in 0..15) for (z in 0..15) for (x in 0..15) {
+                states.getAndSetUnchecked(x, y, z, overlay[index++] ?: source.get(x, y, z))
             }
-            section.setBlockState(index and 15, (index shr 8) and 15, (index shr 4) and 15, Block.stateById(state), false)
+            return LevelChunkSection(states, section.biomes)
         }
     }
 }

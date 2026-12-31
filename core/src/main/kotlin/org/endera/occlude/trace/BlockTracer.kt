@@ -22,11 +22,10 @@ class BlockTracer<T>(private val pool: ExecutorService, private val obfuscator: 
 
     /** Called every trace interval with the player's current eye position. */
     fun tick(view: PlayerView<T>, eye: Eye) {
-        val lastTraced = view.tracedEye
-        val moved = lastTraced == null || lastTraced.worldName != eye.worldName ||
-            (eye.x - lastTraced.x).let { it * it } + (eye.y - lastTraced.y).let { it * it } +
-            (eye.z - lastTraced.z).let { it * it } > 0.0025
-        if (!moved && !view.dirty) return
+        // Even a small final step can open a sightline past a corner. Ignoring it leaves
+        // the block hidden indefinitely once the player stops.
+        if (view.bypass || view.profile?.worldName != eye.worldName) return
+        if (eye == view.tracedEye && !view.dirty) return
         if (!view.tracing.compareAndSet(false, true)) return
         view.dirty = false
         view.tracedEye = eye
@@ -35,6 +34,7 @@ class BlockTracer<T>(private val pool: ExecutorService, private val obfuscator: 
             try {
                 handedOff = trace(view, eye)
             } catch (e: Exception) {
+                view.dirty = true
                 logger.log(Level.WARNING, "Block trace failed for ${view.uuid}", e)
             } finally {
                 if (!handedOff) view.tracing.set(false)
@@ -59,7 +59,15 @@ class BlockTracer<T>(private val pool: ExecutorService, private val obfuscator: 
                     return@runInLoop
                 }
                 val batch = view.batch()
-                for (result in results) obfuscator.applyVisibility(view, result.chunk, result.changes, result.count, batch)
+                // Only recheck proposed flips if the player moved or packets changed the
+                // geometry mid-trace. Dropping every such trace would starve moving players.
+                if ((view.eye ?: eye) != eye) view.dirty = true
+                val stale = view.dirty
+                view.withOcclusion { source ->
+                    for (result in results) obfuscator.applyVisibility(
+                        view, result.chunk, result.changes, result.count, batch, if (stale) source else null,
+                    )
+                }
                 batch.send()
             } finally {
                 view.tracing.set(false)

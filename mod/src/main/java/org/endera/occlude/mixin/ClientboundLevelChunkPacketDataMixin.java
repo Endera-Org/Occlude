@@ -18,10 +18,10 @@ import java.util.List;
 
 /**
  * Keeps a copy of the sections a chunk packet was encoded from. The server jar can't decode the
- * packet's bytes, so the netty thread edits these copies and encodes them again instead.
+ * packet's bytes, so the netty thread overlays edits on this snapshot and encodes them again.
  */
 @Mixin(ClientboundLevelChunkPacketData.class)
-abstract class ClientboundLevelChunkPacketDataMixin implements OccludeChunkPacket {
+abstract class ClientboundLevelChunkPacketDataMixin implements OccludeChunkPacket, Cloneable {
     @Shadow @Final @Mutable private byte[] buffer;
     @Shadow @Final @Mutable private List blockEntitiesData;
     @Unique private LevelChunkSection[] occlude$sections;
@@ -47,12 +47,15 @@ abstract class ClientboundLevelChunkPacketDataMixin implements OccludeChunkPacke
     }
 
     @Override
-    public void occludeSetBuffer(byte[] buffer) {
-        this.buffer = buffer;
-    }
-
-    @Override
-    public void occludeSetBlockEntities(List<?> blockEntities) {
-        this.blockEntitiesData = blockEntities;
+    public ClientboundLevelChunkPacketData occludeWithContents(byte[] buffer, List<?> blockEntities) {
+        try {
+            ClientboundLevelChunkPacketDataMixin copy = (ClientboundLevelChunkPacketDataMixin) super.clone();
+            copy.buffer = buffer;
+            copy.blockEntitiesData = blockEntities;
+            copy.occlude$sections = null;
+            return (ClientboundLevelChunkPacketData) (Object) copy;
+        } catch (CloneNotSupportedException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 }

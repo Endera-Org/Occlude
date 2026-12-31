@@ -7,9 +7,9 @@ plugins {
 dependencies {
     compileOnlyApi("org.jetbrains.kotlin:kotlin-stdlib")
     compileOnlyApi("org.jetbrains.kotlinx:kotlinx-serialization-core:1.11.0")
-    compileOnlyApi("com.github.Endera-Org.EnderaLib:config:1.6.2")
+    compileOnlyApi(EnderaLib.config)
 
     testImplementation(kotlin("test"))
-    testImplementation("com.github.Endera-Org.EnderaLib:config:1.6.2")
+    testImplementation(EnderaLib.config)
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 }

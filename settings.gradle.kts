@@ -11,12 +11,3 @@ for (loader in listOf("fabric", "neoforge")) {
         include("$loader:${it.name}")
     }
 }
-
-// Until EnderaLib 1.6.2 is on JitPack, a sibling checkout provides its config module.
-if (file("../EnderaLib").exists()) {
-    includeBuild("../EnderaLib") {
-        dependencySubstitution {
-            substitute(module("com.github.Endera-Org.EnderaLib:config")).using(project(":config"))
-        }
-    }
-}

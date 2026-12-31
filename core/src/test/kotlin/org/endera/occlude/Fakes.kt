@@ -29,9 +29,9 @@ class TestBatch(private val sent: Sent) : BlockBatch<String> {
 }
 
 /** A view whose tiles are plain strings and whose netty loop is the calling thread. */
-class TestView : PlayerView<String>(UUID.randomUUID()) {
+class TestView(private val dispatch: (Runnable) -> Unit = Runnable::run) : PlayerView<String>(UUID.randomUUID()) {
     val sent = Sent()
-    override fun runInLoop(task: Runnable) = task.run()
+    override fun runInLoop(task: Runnable) = dispatch(task)
     override fun batch() = TestBatch(sent)
 }
 

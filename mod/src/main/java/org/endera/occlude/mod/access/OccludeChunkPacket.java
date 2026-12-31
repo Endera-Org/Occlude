@@ -1,17 +1,16 @@
 package org.endera.occlude.mod.access;
 
+import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 import java.util.List;
 
-/** Added to ClientboundLevelChunkPacketData: the section copies it was built from, and setters for its contents. */
+/** The original snapshot stays intact even if a chunk packet is sent to more than one viewer. */
 public interface OccludeChunkPacket {
     /** Null when the packet wasn't built from a chunk, e.g. one decoded from bytes. */
     LevelChunkSection[] occludeSections();
 
     List<?> occludeBlockEntities();
 
-    void occludeSetBuffer(byte[] buffer);
-
-    void occludeSetBlockEntities(List<?> blockEntities);
+    ClientboundLevelChunkPacketData occludeWithContents(byte[] buffer, List<?> blockEntities);
 }

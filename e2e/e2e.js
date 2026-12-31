@@ -37,6 +37,13 @@ const sneak = (bot, state) => {
 
 const results = []
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')) }
+const checkEventually = async (name, matches) => {
+  const deadline = Date.now() + 4000
+  while (!matches() && Date.now() < deadline) await sleep(50)
+  const ok = matches()
+  check(name, ok)
+  return ok
+}
 
 async function main () {
   await waitFor('Done (')
@@ -157,8 +164,13 @@ async function main () {
 
   // Dig a tunnel from the room to B: it should appear as soon as it is in line of sight.
   cmd('fill 1003 -44 1015 1004 -43 1015 air')
-  await sleep(1500)
-  check('tunnel makes B visible', name(1002, -44, 1015) === 'diamond_ore', name(1002, -44, 1015))
+  await checkEventually('tunnel makes B visible', () => name(1002, -44, 1015) === 'diamond_ore')
+
+  // Change only a distant blocker. Neither the player nor B's exposed faces change.
+  cmd('fill 1008 -45 1013 1008 -41 1017 stone')
+  await checkEventually('a distant wall re-hides B while standing still', () => name(1002, -44, 1015) === 'deepslate')
+  cmd('fill 1008 -45 1013 1008 -41 1017 air')
+  await checkEventually('removing the wall reveals B again', () => name(1002, -44, 1015) === 'diamond_ore')
 
   // Wall the room off from D: the chest should hide again.
   cmd('fill 1005 -45 1018 1025 -25 1018 stone')
@@ -184,6 +196,44 @@ async function main () {
   await sleep(2500)
   check('player shows again once standing', !!sneakerEntity())
   check('player still in tab list after reveal', !!bot.players.RaxSneak)
+
+  // The ore is on the last column of chunk 62. Its only possible window is in
+  // chunk 63, where both players stand. Only the player straight ahead can see in.
+  const ore = new Vec3(1007, -44, 1015)
+  const cover = new Vec3(1008, -44, 1015)
+  const front = new Vec3(1011.5, -45, 1015.5)
+  const side = new Vec3(1011.5, -45, 1011.5)
+  const at = (player, pos) => player.entity.position.distanceTo(pos) < 0.1
+  const sees = (player, pos, block) => player.blockAt(pos)?.name === block
+  cmd('fill 1006 -45 1014 1008 -43 1016 stone')
+  cmd('setblock 1007 -44 1015 diamond_ore')
+  cmd('tp RaxBot 1011.5 -45 1015.5')
+  cmd('tp RaxSneak 1011.5 -45 1011.5')
+  const ready = await checkEventually('both players see the buried border ore masked', () =>
+    at(bot, front) && at(sneaker, side) && [bot, sneaker].every(player =>
+      sees(player, cover, 'stone') && sees(player, ore, 'deepslate')))
+  if (ready) {
+    let leaked = false
+    const watchOre = (_, block) => {
+      if (block?.position.equals(ore) && block.name === 'diamond_ore') leaked = true
+    }
+    sneaker.on('blockUpdate', watchOre)
+    await bot.dig(bot.blockAt(cover), true)
+    await checkEventually('mining across a chunk boundary reveals ore only through the opening', () =>
+      sees(bot, cover, 'air') && sees(sneaker, cover, 'air') &&
+      sees(bot, ore, 'diamond_ore') && sees(sneaker, ore, 'deepslate'))
+    sneaker.removeListener('blockUpdate', watchOre)
+    check('the side viewer never received a transient ore reveal', !leaked)
+
+    cmd('tp RaxBot 1011.5 -45 1011.5')
+    cmd('tp RaxSneak 1011.5 -45 1015.5')
+    await checkEventually('swapping positions reverses visibility for the same ore', () =>
+      at(bot, side) && at(sneaker, front) && sees(bot, ore, 'deepslate') && sees(sneaker, ore, 'diamond_ore'))
+    cmd('setblock 1008 -44 1015 stone')
+    await checkEventually('closing the border window hides the ore from both players', () =>
+      [bot, sneaker].every(player => sees(player, cover, 'stone') && sees(player, ore, 'deepslate')))
+  }
+  cmd('fill 1006 -45 1014 1008 -43 1016 air')
   sneaker.quit()
   await sleep(1500)
   check('quitting player leaves the tab list', !bot.players.RaxSneak)

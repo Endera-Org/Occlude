@@ -7,7 +7,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-class Eye(val x: Double, val y: Double, val z: Double, val worldName: String)
+data class Eye(val x: Double, val y: Double, val z: Double, val worldName: String)
 
 /**
  * Everything we track for one connected player. Chunk and hidden block state is written only

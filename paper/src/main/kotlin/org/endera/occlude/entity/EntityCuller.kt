@@ -43,16 +43,17 @@ class EntityCuller(
         if (!entity.isVisibleByDefault || entity.type.key.toString() !in profile.cullTypes) return
         view.tracked[entity.entityId] = entity
         val settings = profile.config.entities
-        if (!settings.enabled || view.bypass || entity is Player && settings.playerOnlySneaking && !entity.isSneaking) return
-        view.hiddenEntities += entity.entityId
+        if (!settings.enabled || view.bypass || entity is Player && settings.playerOnlySneaking && !entity.isSneaking) {
+            view.hiddenEntities.remove(entity.entityId)
+        } else view.hiddenEntities += entity.entityId
     }
 
     @EventHandler
     fun onUntrack(event: PlayerUntrackEntityEvent) {
         if (applying.get()) return
         val view = views[event.player.uniqueId] ?: return
-        view.tracked.remove(event.entity.entityId)
-        view.hiddenEntities.remove(event.entity.entityId)
+        val entity = event.entity
+        if (view.tracked.remove(entity.entityId, entity)) view.hiddenEntities.remove(entity.entityId)
     }
 
     @EventHandler
@@ -63,6 +64,7 @@ class EntityCuller(
     /** Runs on the viewer's region thread every tick. */
     fun tick(viewer: Player, view: PaperView, eye: Eye) {
         val profile = view.profile ?: return
+        if (profile.worldName != eye.worldName) return
         val settings = profile.config.entities
         val moving = EntityTrace.moved(view, eye)
 
@@ -91,6 +93,10 @@ class EntityCuller(
                 reveal(viewer, view, entity)
                 continue
             }
+            if (entity is Player && settings.playerOnlySneaking && !entity.isSneaking) {
+                reveal(viewer, view, entity)
+                continue
+            }
             val rate = when {
                 entity is Player -> rates.player
                 entity is Projectile -> rates.projectile
@@ -98,10 +104,6 @@ class EntityCuller(
                 else -> rates.default
             }.coerceAtLeast(1)
             if (view.ticks % rate != 0L) continue
-            if (entity is Player && settings.playerOnlySneaking && !entity.isSneaking) {
-                reveal(viewer, view, entity)
-                continue
-            }
             val box = entity.boundingBox
             val list = targets ?: ArrayList<Target>().also { targets = it }
             list += Target(
@@ -117,10 +119,14 @@ class EntityCuller(
             try {
                 val (show, hide) = EntityTrace.trace(view, eye, snapshot, settings.maxDistance)
                 if (show.isNotEmpty() || hide.isNotEmpty()) {
-                    viewer.scheduler.run(plugin, { apply(viewer, view, show, hide) }, null)
+                    viewer.scheduler.run(plugin, {
+                        if (views[view.uuid] === view && view.profile === profile && viewer.world.name == eye.worldName) {
+                            apply(viewer, view, show, hide)
+                        }
+                    }, null)
                 }
             } catch (e: Exception) {
-                plugin.logger.log(Level.WARNING, "Entity trace failed for ${viewer.name}", e)
+                plugin.logger.log(Level.WARNING, "Entity trace failed for ${view.uuid}", e)
             } finally {
                 view.culling.set(false)
             }
@@ -128,11 +134,17 @@ class EntityCuller(
     }
 
     private fun apply(viewer: Player, view: PaperView, show: List<Int>, hide: List<Int>) {
-        if (view.bypass || view.profile?.config?.entities?.enabled != true) return
-        for (id in hide) if (view.tracked.containsKey(id)) hide(view, id)
+        val settings = view.profile?.config?.entities ?: return
+        if (view.bypass || !settings.enabled) return
+        for (id in hide) {
+            val entity = view.tracked[id] ?: continue
+            if (!Bukkit.isOwnedByCurrentRegion(entity) || !entity.isValid || entity.world != viewer.world) continue
+            if (entity is Player && settings.playerOnlySneaking && !entity.isSneaking) continue
+            hide(view, id)
+        }
         for (id in show) {
             val entity = view.tracked[id] ?: continue
-            if (Bukkit.isOwnedByCurrentRegion(entity)) reveal(viewer, view, entity)
+            if (Bukkit.isOwnedByCurrentRegion(entity) && entity.isValid && entity.world == viewer.world) reveal(viewer, view, entity)
         }
     }
 

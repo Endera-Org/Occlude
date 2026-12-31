@@ -12,7 +12,7 @@ Paper's anti-xray only hides ores that are fully buried, so every ore touching a
 
 ## Install
 
-- **Paper and Folia**: one plugin jar for every version. Requires [PacketEvents](https://github.com/retrooper/packetevents) 2.14+ and [EnderaLib](https://github.com/Endera-Org/EnderaLib) 1.6+. Disable Paper's own anti-xray in the worlds this plugin handles.
+- **Paper and Folia**: one plugin jar for every version. Requires [PacketEvents](https://github.com/retrooper/packetevents) 2.14+ and [EnderaLib](https://github.com/Endera-Org/EnderaLib) 1.6+ (1.6.2 recommended). Disable Paper's own anti-xray in the worlds this plugin handles.
 - **Fabric**: the jar built for your exact Minecraft version, plus [Fabric API](https://modrinth.com/mod/fabric-api).
 - **NeoForge**: the jar built for your exact Minecraft version, nothing else.
 
@@ -29,6 +29,12 @@ Mod jars bundle Kotlin and the config library, so neither Fabric Language Kotlin
 On Fabric and NeoForge the commands need permission level 2, and `/occlude` prints which features are on in the current world instead of opening a menu; edit the world file and `/occlude reload` to change them.
 
 Config reloads and menu changes apply to chunks sent afterwards. Disabling a feature reveals what it had hidden right away.
+
+### If an ore stays hidden
+
+1. Check the real block with the server console. A fake ore disappears when a nearby block changes, even if the player never mines the fake itself.
+2. Verify that only Occlude masks the chunk. If another plugin has already replaced an ore with stone in the outgoing packet, Occlude has no record of the original ore to restore. Occlude disables itself if any loaded world uses Paper anti-xray, including worlds added after startup. Set `anticheat.anti-xray.enabled` to `false` in `config/paper-world-defaults.yml`, check each world's `paper-world.yml` for overrides, then restart.
+3. Check the world's `max-raytrace-distance` and the player's eye position. Occlude traces from the eyes, so a third-person camera may see around a corner before the player does. Reconnect after changing the block list to refresh existing chunks.
 
 ## Config
 
@@ -110,7 +116,7 @@ The Fabric and NeoForge mod shares all of this logic. A netty handler takes the 
 ./gradlew :fabric:1.21.1:build       # one mod target
 ```
 
-Each mod target sets up its own Minecraft, so build them one at a time; all 32 in one Gradle run exhausts the daemon.
+Run Gradle with JDK 25. Use `--configure-on-demand` to avoid setting up Minecraft versions unrelated to the requested tasks. Build a few mod targets at a time to limit memory use. Fabric tests exercise the shared section encoder against vanilla registries, including two viewers sharing the same packet.
 
 `core/` holds the platform-free logic and its tests. `paper/` is the plugin. `mod/` is the vanilla code both mod loaders share, with `mod/compat/` holding the few vanilla APIs that changed shape between versions, one folder per shape. `fabric/` and `neoforge/` hold the loader glue plus one folder per Minecraft version, whose `gradle.properties` pins the loader versions and lists its compat folders. Adding a version is a new folder.
 

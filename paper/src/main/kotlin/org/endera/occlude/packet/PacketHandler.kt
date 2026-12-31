@@ -19,7 +19,6 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRe
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUnloadChunk
 import org.bukkit.Bukkit
 import org.bukkit.NamespacedKey
-import org.endera.occlude.view.ChunkView
 import org.endera.occlude.view.PaperView
 import org.endera.occlude.view.ViewRegistry
 import org.endera.occlude.world.ProfileRegistry
@@ -33,26 +32,29 @@ class PacketHandler(
 ) : PacketListener {
 
     override fun onUserDisconnect(event: UserDisconnectEvent) {
-        event.user.uuid?.let(views::remove)
+        views.remove(event.user)
     }
 
     override fun onPacketSend(event: PacketSendEvent) {
+        if (event.isCancelled) return
+        val view = event.user.uuid?.let(views::get)
+        if (view != null && view.user === event.user) view.followUps.flush()
         when (event.packetType) {
             PacketType.Play.Server.JOIN_GAME ->
                 views.getOrCreate(event.user).reset(profiles.byKey(WrapperPlayServerJoinGame(event).worldName))
 
             PacketType.Play.Server.RESPAWN -> {
-                val view = views.getOrCreate(event.user)
+                val current = view ?: views.getOrCreate(event.user)
+                if (current.user !== event.user) return
                 val profile = profiles.byKey(WrapperPlayServerRespawn(event).worldName.orElse(null))
                 // The client keeps its chunks on a respawn into the same dimension, e.g. a skin refresh,
                 // so forgetting ours would leave every hidden ore there hidden for good.
-                if (profile == null || profile.worldName != view.profile?.worldName) view.reset(profile)
+                if (profile == null || profile.worldName != current.profile?.worldName) current.reset(profile)
             }
 
-            PacketType.Play.Server.PLAYER_INFO_REMOVE -> swallowInfoRemove(event)
-
             else -> {
-                val view = event.user.uuid?.let(views::get) ?: return
+                if (view == null || view.user !== event.user) return
+                if (event.packetType == PacketType.Play.Server.PLAYER_INFO_REMOVE) return swallowInfoRemove(event, view)
                 if (view.hiddenEntities.isNotEmpty() && entityOf(event)?.let(view.hiddenEntities::contains) == true) {
                     event.isCancelled = true
                     return
@@ -80,12 +82,12 @@ class PacketHandler(
                     packet.column = data.column
                     event.markForReEncode(true)
                 }
-                sendAfter(event, batch)
+                view.followUps.sendAfter(event, batch)
             }
 
             PacketType.Play.Server.UNLOAD_CHUNK -> {
                 val packet = WrapperPlayServerUnloadChunk(event)
-                view.chunks.remove(ChunkView.key(packet.chunkX, packet.chunkZ))
+                obfuscator.onUnload(view, packet.chunkX, packet.chunkZ)
             }
 
             PacketType.Play.Server.BLOCK_CHANGE -> {
@@ -98,7 +100,7 @@ class PacketHandler(
                     packet.setBlockID(changes.state[0])
                     event.markForReEncode(true)
                 }
-                sendAfter(event, batch)
+                view.followUps.sendAfter(event, batch)
             }
 
             PacketType.Play.Server.MULTI_BLOCK_CHANGE -> {
@@ -116,7 +118,7 @@ class PacketHandler(
                     }
                 }
                 if (changed) event.markForReEncode(true)
-                sendAfter(event, batch)
+                view.followUps.sendAfter(event, batch)
             }
 
             PacketType.Play.Server.BLOCK_ENTITY_DATA -> {
@@ -134,11 +136,6 @@ class PacketHandler(
 
             else -> Unit
         }
-    }
-
-    /** Follow-up changes go out after the packet that caused them. */
-    private fun sendAfter(event: PacketSendEvent, batch: PaperBatch) {
-        if (!batch.isEmpty) event.postTasks += Runnable { batch.send() }
     }
 
     /** The entity a packet is about, for every packet that needs the entity spawned on the client. */
@@ -161,8 +158,7 @@ class PacketHandler(
     }
 
     /** Revealing a player with a hideEntity and showEntity pair drops them from the tab list, which we undo here. */
-    private fun swallowInfoRemove(event: PacketSendEvent) {
-        val view = event.user.uuid?.let(views::get) ?: return
+    private fun swallowInfoRemove(event: PacketSendEvent, view: PaperView) {
         if (view.swallowInfoRemove.isEmpty()) return
         val packet = WrapperPlayServerPlayerInfoRemove(event)
         val kept = packet.profileIds.filterNot(view.swallowInfoRemove::remove)

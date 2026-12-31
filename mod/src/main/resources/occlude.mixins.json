@@ -6,10 +6,12 @@
   "mixins": [
     "BlockEntityInfoMixin",
     "ChunkMapAccessor",
+    "ChunkWithLightMixin",
     "ClientboundBlockEntityDataPacketAccessor",
     "ClientboundLevelChunkPacketDataMixin",
     "ConnectionAccessor",
     "PlayerListMixin",
+    "SectionUpdateMixin",
     "TrackedEntityAccessor",
     "TrackedEntityMixin"
   ],

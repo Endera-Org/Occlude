@@ -14,7 +14,7 @@ dependencies {
     implementation(project(":core"))
     compileOnly("io.papermc.paper:paper-api:$paperVersion")
     compileOnly("com.github.retrooper:packetevents-spigot:2.14.0")
-    compileOnly("com.github.Endera-Org:EnderaLib:1.6.0")
+    compileOnly(EnderaLib.plugin)
 
     compileOnly("com.github.LoneDev6:API-ItemsAdder:3.6.1") { isTransitive = false }
     compileOnly("com.nexomc:nexo:1.28.0") { isTransitive = false }

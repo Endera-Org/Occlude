@@ -25,6 +25,8 @@ class ModView(uuid: UUID, private val channel: Channel) : PlayerView<ModTile>(uu
 
     /** Entities of culled types the player could track, written on the server thread. */
     val tracked = ConcurrentHashMap<Int, Entity>()
+    /** Server-thread generation for rejecting in-flight results after tracker or policy changes. */
+    var entityRevision = 0L
 
     override fun runInLoop(task: Runnable) {
         val loop = channel.eventLoop()

@@ -42,7 +42,7 @@ class OccludeMod(val server: MinecraftServer, configDir: Path) {
         private set
     private val blocks = ModBlocks()
     val profiles = ProfileRegistry(blocks, store, logger).apply { salt = settings.fakeOreSalt }
-    val obfuscator = Obfuscator<ModTile>(blocks.occluding)
+    val obfuscator = Obfuscator<ModTile>(blocks.occluding, blocks::blockId)
     private val pool: ExecutorService
     private val tracer: BlockTracer<ModTile>
     val culler: ModEntityCuller
@@ -58,7 +58,9 @@ class OccludeMod(val server: MinecraftServer, configDir: Path) {
 
     fun stop() {
         pool.shutdownNow()
-        for (view in views.values) view.runInLoop { view.context?.pipeline()?.remove(HANDLER) }
+        for (view in views.values) view.runInLoop {
+            view.context?.let { if (!it.isRemoved) it.pipeline().remove(it.handler()) }
+        }
         views.clear()
     }
 
@@ -101,6 +103,7 @@ class OccludeMod(val server: MinecraftServer, configDir: Path) {
     /** Points every player at their world's current profile and fixes up what they were sent. */
     private fun refreshViews() {
         for (view in views.values) {
+            server.playerList.getPlayer(view.uuid)?.let { culler.refreshPolicy(it, view) }
             // On the netty thread, where dimension changes reset the profile, so this can't undo one.
             view.runInLoop {
                 view.profile = view.profile?.let { profiles[it.worldName] }
@@ -113,6 +116,7 @@ class OccludeMod(val server: MinecraftServer, configDir: Path) {
     fun toggleBypass(player: ServerPlayer): Boolean? {
         val view = views[player.uuid] ?: return null
         view.bypass = !view.bypass
+        culler.refreshPolicy(player, view)
         view.runInLoop { obfuscator.resync(view) }
         return view.bypass
     }

@@ -17,11 +17,7 @@ object EntityTrace {
     fun moved(view: PlayerView<*>, eye: Eye): Boolean {
         val last = view.lastEye
         view.lastEye = eye
-        if (last == null) return true
-        val dx = eye.x - last.x
-        val dy = eye.y - last.y
-        val dz = eye.z - last.z
-        return dx * dx + dy * dy + dz * dz > 1e-4
+        return last != eye
     }
 
     /** Ids to show and ids to hide, compared against [PlayerView.hiddenEntities]. Runs on a trace worker. */

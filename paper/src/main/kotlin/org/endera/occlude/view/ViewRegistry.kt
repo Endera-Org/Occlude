@@ -5,6 +5,7 @@ import com.github.retrooper.packetevents.protocol.player.User
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity
 import org.bukkit.entity.Entity
 import org.endera.occlude.packet.PaperBatch
+import org.endera.occlude.packet.PaperFollowUps
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -17,7 +18,12 @@ class PaperView(val user: User) : PlayerView<TileEntity>(user.uuid) {
 
     override fun runInLoop(task: Runnable) = ChannelHelper.runInEventLoop(user.channel, task)
 
-    override fun batch() = PaperBatch(user)
+    internal val followUps = PaperFollowUps()
+
+    override fun batch(): PaperBatch {
+        followUps.flush()
+        return PaperBatch(user)
+    }
 }
 
 class ViewRegistry {
@@ -25,9 +31,15 @@ class ViewRegistry {
 
     operator fun get(uuid: UUID): PaperView? = views[uuid]
 
-    fun getOrCreate(user: User): PaperView = views.computeIfAbsent(user.uuid) { PaperView(user) }
+    fun getOrCreate(user: User): PaperView = views.compute(user.uuid) { _, existing ->
+        if (existing?.user === user) existing else PaperView(user)
+    }!!
 
-    fun remove(uuid: UUID) = views.remove(uuid)
+    /** A late disconnect for a replaced connection must not discard the new player's chunks. */
+    fun remove(user: User) {
+        val uuid = user.uuid ?: return
+        views.computeIfPresent(uuid) { _, view -> if (view.user === user) null else view }
+    }
 
     fun all(): Collection<PaperView> = views.values
 }

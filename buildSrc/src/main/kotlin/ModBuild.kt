@@ -1,6 +1,7 @@
 import org.gradle.api.Project
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.tasks.SourceSetContainer
+import org.gradle.api.tasks.testing.Test
 import org.gradle.kotlin.dsl.getByType
 import org.gradle.language.jvm.tasks.ProcessResources
 import org.gradle.jvm.tasks.Jar
@@ -10,7 +11,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
 /** Libraries every mod jar nests along with their dependencies, since mod loaders don't provide them. */
 val bundledLibraries = listOf(
-    "com.github.Endera-Org.EnderaLib:config:1.6.2",
+    EnderaLib.config,
     "org.jetbrains.kotlin:kotlin-stdlib:2.4.20",
     "org.jetbrains.kotlin:kotlin-reflect:2.4.20",
 )
@@ -27,11 +28,9 @@ fun Project.nestBundled(configuration: String) {
     for (library in bundledLibraries) dependencies.add(bundled.name, library)
     configurations.getByName(configuration).dependencies.addAllLater(provider {
         bundled.incoming.artifacts.artifacts.map { artifact ->
-            when (val id = artifact.id.componentIdentifier) {
-                is ModuleComponentIdentifier -> dependencies.create("${id.group}:${id.module}:${id.version}")
-                // A local EnderaLib checkout stands in for its published config module.
-                else -> dependencies.create(bundledLibraries.first())
-            }
+            val id = artifact.id.componentIdentifier
+            check(id is ModuleComponentIdentifier) { "Expected a published module for $id" }
+            dependencies.create("${id.group}:${id.module}:${id.version}")
         }
     })
 }
@@ -50,10 +49,18 @@ fun Project.modSources(loader: String) {
     val root = rootProject.layout.projectDirectory
     val sourceSets = extensions.getByType<SourceSetContainer>()
     val main = sourceSets.getByName("main")
-    extensions.getByType<KotlinJvmProjectExtension>().sourceSets.getByName("main").kotlin.apply {
+    val kotlinSources = extensions.getByType<KotlinJvmProjectExtension>().sourceSets
+    kotlinSources.getByName("main").kotlin.apply {
         srcDir(root.dir("mod/src/main/kotlin"))
         compat.forEach { srcDir(root.dir("mod/compat/$it/kotlin")) }
         srcDir(root.dir("$loader/src/main/kotlin"))
+    }
+    // Exercise the common packet encoder against vanilla registries. NeoForge's patched
+    // registries require a full FML launch and client assets even for a section unit test.
+    if (loader == "fabric") {
+        kotlinSources.getByName("test").kotlin.srcDir(root.dir("mod/src/test/kotlin"))
+        dependencies.add("testImplementation", "org.jetbrains.kotlin:kotlin-test")
+        tasks.withType<Test>().configureEach { workingDir(layout.buildDirectory) }
     }
     main.java.srcDir(root.dir("mod/src/main/java"))
     compat.forEach { main.java.srcDir(root.dir("mod/compat/$it/java")) }
@@ -63,7 +70,7 @@ fun Project.modSources(loader: String) {
     dependencies.add("implementation", dependencies.project(mapOf("path" to ":core")))
     for (library in bundledLibraries) dependencies.add("implementation", library)
 
-    val core = project(":core").extensions.getByType<SourceSetContainer>().getByName("main")
+    val core = evaluationDependsOn(":core").extensions.getByType<SourceSetContainer>().getByName("main")
     tasks.named<Jar>("jar") {
         from(core.output)
         from(rootProject.file("LICENSE"))

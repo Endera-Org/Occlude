@@ -16,13 +16,14 @@ import org.endera.occlude.packet.PacketHandler
 import org.endera.occlude.trace.BlockTracer
 import org.endera.occlude.view.Eye
 import org.endera.occlude.view.ViewRegistry
+import org.endera.occlude.world.PaperAntiXray
 import org.endera.occlude.world.ProfileRegistry
 import org.endera.occlude.world.info
+import org.bukkit.World
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerJoinEvent
-import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.world.WorldLoadEvent
 import org.bukkit.event.world.WorldUnloadEvent
 import org.bukkit.plugin.java.JavaPlugin
@@ -32,7 +33,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 class Occlude : JavaPlugin(), Listener {
-    lateinit var settings: PluginConfig
+    @Volatile lateinit var settings: PluginConfig
         private set
     lateinit var profiles: ProfileRegistry
         private set
@@ -46,6 +47,10 @@ class Occlude : JavaPlugin(), Listener {
     private var packetListener: PacketListenerCommon? = null
 
     override fun onEnable() {
+        if (server.worlds.any(::conflictsWithPaper)) {
+            server.pluginManager.disablePlugin(this)
+            return
+        }
         store = ConfigStore(dataFolder, logger)
         settings = try {
             store.loadPlugin()
@@ -58,13 +63,13 @@ class Occlude : JavaPlugin(), Listener {
         val blocks = PaperBlocks.build()
         profiles = ProfileRegistry(blocks, store, logger).apply { salt = settings.fakeOreSalt }
         loadWorlds()
-        obfuscator = Obfuscator(blocks.occluding)
+        obfuscator = Obfuscator(blocks.occluding, blocks::blockId)
         val threads = settings.threads.takeIf { it > 0 } ?: (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
         pool = tracePool(threads)
         tracer = BlockTracer(pool, obfuscator, logger)
         culler = EntityCuller(this, pool, views)
         packetListener = PacketEvents.getAPI().eventManager
-            .registerListener(PacketHandler(views, profiles, obfuscator), PacketListenerPriority.NORMAL)
+            .registerListener(PacketHandler(views, profiles, obfuscator), PacketListenerPriority.HIGHEST)
 
         server.pluginManager.registerEvents(this, this)
         server.pluginManager.registerEvents(culler, this)
@@ -121,13 +126,28 @@ class Occlude : JavaPlugin(), Listener {
     @EventHandler
     fun onJoin(event: PlayerJoinEvent) = startTicking(event.player)
 
-    @EventHandler
-    fun onQuit(event: PlayerQuitEvent) {
-        views.remove(event.player.uniqueId)
+    private fun conflictsWithPaper(world: World): Boolean {
+        try {
+            if (!PaperAntiXray.enabled(world, logger)) return false
+        } catch (e: Exception) {
+            logger.severe("Cannot verify Paper anti-xray for '${world.name}': ${e.message}. Disabling Occlude.")
+            return true
+        }
+        logger.severe(
+            "Paper anti-xray is enabled in '${world.name}'. Disabling Occlude to prevent double masking. " +
+                "Set anticheat.anti-xray.enabled to false in config/paper-world-defaults.yml or the world's " +
+                "paper-world.yml, then restart the server.",
+        )
+        return true
     }
 
     @EventHandler
     fun onWorldLoad(event: WorldLoadEvent) {
+        if (conflictsWithPaper(event.world)) {
+            // A world can be added after startup. Never install a profile for it.
+            server.globalRegionScheduler.execute(this) { server.pluginManager.disablePlugin(this) }
+            return
+        }
         profiles.load(event.world.info())
     }
 

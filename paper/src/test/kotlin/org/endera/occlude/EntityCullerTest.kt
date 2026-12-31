@@ -31,6 +31,23 @@ import kotlin.test.assertTrue
 
 class EntityCullerTest {
     @Test
+    fun `a delayed disconnect cannot remove a replacement session with the same uuid`() {
+        val uuid = UUID.randomUUID()
+        fun user() = mock(User::class.java).also { `when`(it.uuid).thenReturn(uuid) }
+        val old = user()
+        val current = user()
+        val views = ViewRegistry()
+        views.getOrCreate(old).bypass = true
+        val replacement = views.getOrCreate(current)
+        views.remove(old)
+        assertSame(replacement, views[uuid])
+        assertSame(current, replacement.user)
+        assertFalse(replacement.bypass)
+        views.remove(current)
+        assertTrue(views[uuid] == null)
+    }
+
+    @Test
     fun `non sneaking players are revealed with a hide and show pair while sneaking players enter the trace worker`() {
         val plugin = mock(Plugin::class.java)
         val viewer = mock(Player::class.java)

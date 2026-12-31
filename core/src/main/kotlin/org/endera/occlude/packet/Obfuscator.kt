@@ -19,7 +19,10 @@ import java.util.BitSet
  * on the player's netty thread, the only writer of their [PlayerView] chunk state.
  * [occluding] flags the global state ids that stop a ray.
  */
-class Obfuscator<T>(private val occluding: BooleanArray) {
+class Obfuscator<T>(
+    private val occluding: BooleanArray,
+    private val blockId: (Int) -> String? = { null },
+) {
 
     private fun isOccluding(state: Int) = state in occluding.indices && occluding[state]
 
@@ -40,8 +43,8 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
 
             // Skip uniform sections by their palette; a global palette stores state ids directly.
             val states = section.palette()
-            var mayHide = hides && states == null
-            if (states != null) {
+            var mayHide = hides && (states == null || states.isEmpty())
+            if (states != null && states.isNotEmpty()) {
                 val firstOccludes = isOccluding(states[0])
                 var mixed = false
                 for (state in states) {
@@ -57,7 +60,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
             val bits = LongArray(64)
             for (i in 0 until 4096) {
                 val state = section[i]
-                if (state < occluding.size && occluding[state]) bits[i ushr 6] = bits[i ushr 6] or (1L shl i)
+                if (isOccluding(state)) bits[i ushr 6] = bits[i ushr 6] or (1L shl i)
                 if (!mayHide) continue
                 val y = baseY + (i shr 8)
                 val kind = profile.kindOf(state, y)
@@ -103,7 +106,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                 if (view.bypass) hidden.set(i, REVEALED, true)
                 if (hidden.kind[i] != Kind.FAKE) hidden.set(i, EXPOSED, isExposed(occlusion, chunk, hidden.pos[i]))
             }
-            refreshBorders(view, chunk, occlusion)
+            refreshBorders(view, chunk.x, chunk.z, occlusion, batch)
             placeBorderFakes(view, chunk, occlusion, batch)
         }
         // Only now, so a trace already running can't use up the flag before this chunk's exposure is known.
@@ -127,25 +130,38 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
         for (i in 0 until packet.tileCount) {
             val local = chunk.local(packet.tileX(i), packet.tileY(i), packet.tileZ(i))
             val index = hidden.indexOf(local)
-            if (index < 0 || hidden.kind[index] != Kind.TILE) continue
+            // Custom ores can themselves be block entities.
+            if (index < 0 || hidden.kind[index] == Kind.FAKE) continue
             chunk.tiles[local] = packet.tile(i)
             (removed ?: BooleanArray(packet.tileCount).also { removed = it })[i] = true
         }
         return removed
     }
 
-    /** Border blocks of loaded neighbours may have become exposed now that this chunk is known. */
-    private fun refreshBorders(view: PlayerView<T>, chunk: ChunkView<T>, occlusion: OcclusionSource) {
+    /** A missing chunk stops rays again, including rays to blocks in other chunks. */
+    fun onUnload(view: PlayerView<T>, x: Int, z: Int) {
+        if (view.chunks.remove(ChunkView.key(x, z)) == null) return
+        view.withOcclusion { refreshBorders(view, x, z, it, null) }
+        view.dirty = true
+    }
+
+    /** A chunk can also be resent with a mined face next to an already placed decoy. */
+    private fun refreshBorders(view: PlayerView<T>, x: Int, z: Int, occlusion: OcclusionSource, batch: BlockBatch<T>?) {
         for ((dx, dz) in NEIGHBOURS) {
-            val neighbour = view.chunk(chunk.x + dx, chunk.z + dz) ?: continue
+            val neighbour = view.chunk(x + dx, z + dz) ?: continue
             val hidden = neighbour.hidden
             for (i in 0 until hidden.size) {
-                if (hidden.kind[i] == Kind.FAKE) continue
                 val local = hidden.pos[i]
                 val lx = local and 15
                 val lz = (local shr 4) and 15
                 val touches = dx == 1 && lx == 0 || dx == -1 && lx == 15 || dz == 1 && lz == 0 || dz == -1 && lz == 15
-                if (touches) hidden.set(i, EXPOSED, isExposed(occlusion, neighbour, local))
+                if (!touches || hidden.has(i, GONE)) continue
+                if (hidden.kind[i] != Kind.FAKE) {
+                    hidden.set(i, EXPOSED, isExposed(occlusion, neighbour, local))
+                } else if (batch != null && !hidden.has(i, REVEALED) && isExposed(occlusion, neighbour, local)) {
+                    batch.block((neighbour.x shl 4) + lx, neighbour.minY + (local shr 8), (neighbour.z shl 4) + lz, hidden.real[i])
+                    hidden.set(i, GONE, true)
+                }
             }
         }
     }
@@ -175,7 +191,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                 pending.remove()
                 val i = hidden.indexOf(local)
                 if (i < 0 || hidden.kind[i] != Kind.FAKE || hidden.has(i, GONE) || !hidden.has(i, REVEALED)) continue
-                if (view.bypass || isExposed(occlusion, neighbour, local)) {
+                if (view.bypass || view.profile?.fakesEnabled != true || isExposed(occlusion, neighbour, local)) {
                     hidden.set(i, GONE, true)
                     continue
                 }
@@ -193,7 +209,8 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
      */
     fun onBlockChanges(view: PlayerView<T>, profile: WorldProfile, changes: BlockChanges, batch: BlockBatch<T>) {
         val count = changes.size
-        // The chunk of each change that becomes a hidden block, null for all others.
+        // Establish the packet's final geometry before deciding even existing entries. Otherwise
+        // a simultaneous wall break and ore update can mask an ore we just marked revealed.
         val pending = arrayOfNulls<ChunkView<T>>(count)
         var additions: ArrayList<Pair<ChunkView<T>, HiddenBlocksBuilder>>? = null
 
@@ -203,33 +220,18 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
             val z = changes.z[i]
             val state = changes.state[i]
             val chunk = view.chunk(x shr 4, z shr 4) ?: continue
+            if (y !in chunk.minY until chunk.maxY) continue
+            pending[i] = chunk
             chunk.setOccluding(x and 15, y, z and 15, isOccluding(state))
-            val local = chunk.local(x and 15, y, z and 15)
-            val hidden = chunk.hidden
-            val index = hidden.indexOf(local)
             val kind = profile.kindOf(state, y)
-
-            if (index >= 0 && !hidden.has(index, GONE)) {
-                val previous = hidden.kind[index]
-                if (previous != Kind.FAKE && previous == kind) {
-                    hidden.real[index] = state
-                    if (!hidden.has(index, REVEALED)) changes.state[i] = profile.hiddenState(kind, y, state)
-                    continue
-                }
-                hidden.set(index, GONE, true)
-                chunk.tiles.remove(local)
-            }
             if (kind == Kind.NONE) continue
-
-            if (index >= 0) {
-                hidden.replace(index, state, kind)
-            } else {
+            val local = chunk.local(x and 15, y, z and 15)
+            if (chunk.hidden.indexOf(local) < 0) {
                 val list = additions ?: ArrayList<Pair<ChunkView<T>, HiddenBlocksBuilder>>(1).also { additions = it }
                 val builder = list.firstOrNull { it.first === chunk }?.second
                     ?: HiddenBlocksBuilder().also { list += chunk to it }
                 builder.add(local, state, kind)
             }
-            pending[i] = chunk
         }
         additions?.forEach { (chunk, builder) -> chunk.hidden = chunk.hidden.merged(builder.build()) }
 
@@ -240,22 +242,40 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                 val y = changes.y[i]
                 val z = changes.z[i]
                 val hidden = chunk.hidden
-                val index = hidden.indexOf(chunk.local(x and 15, y, z and 15))
-                val exposed = isExposed(occlusion, chunk, hidden.pos[index])
+                val local = chunk.local(x and 15, y, z and 15)
+                val index = hidden.indexOf(local)
+                if (index < 0) continue
+                val state = changes.state[i]
+                val kind = profile.kindOf(state, y)
+                if (hidden.kind[index] == Kind.FAKE) chunk.borderFakes.remove(local)
+                // A facing or waterlogging update keeps its NBT. Replacing a sign with a
+                // chest must never replay the sign's tag, even if both types are hidden.
+                if (chunk.tiles.isNotEmpty() && chunk.tiles.containsKey(local)) {
+                    val old = hidden.real[index]
+                    if (kind == Kind.NONE || old != state && blockId(old) != blockId(state)) chunk.tiles.remove(local)
+                }
+                if (kind == Kind.NONE) {
+                    hidden.set(index, GONE, true)
+                    continue
+                }
+                val wasVisible = hidden.has(index, REVEALED) && !hidden.has(index, GONE)
+                hidden.replace(index, state, kind)
+                val exposed = isExposed(occlusion, chunk, local)
                 hidden.set(index, EXPOSED, exposed)
-                if (view.bypass || exposed && canSee(view, profile, hidden.kind[index], occlusion, x, y, z)) {
+                if (view.bypass || exposed && canSee(view, profile, kind, occlusion, x, y, z)) {
                     hidden.set(index, REVEALED, true)
+                    if (!wasVisible && chunk.tiles.isNotEmpty()) chunk.tiles[local]?.let { batch.tile(x, y, z, it) }
                 } else {
-                    changes.state[i] = profile.hiddenState(hidden.kind[index], y, changes.state[i])
+                    changes.state[i] = profile.hiddenState(kind, y, state)
                 }
             }
 
             for (i in 0 until count) {
-                if (view.chunk(changes.x[i] shr 4, changes.z[i] shr 4) == null) continue
+                if (pending[i] == null) continue
                 updateAround(view, profile, changes.x[i], changes.y[i], changes.z[i], occlusion, batch)
-                view.dirty = true
             }
         }
+        view.dirty = true
     }
 
     /** Drops fake ores near a change and re-checks the exposure of hidden blocks touching it. */
@@ -283,6 +303,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
 
                 if (hidden.kind[i] == Kind.FAKE) {
                     if (!hidden.has(i, REVEALED)) batch.block(bx, by, bz, hidden.real[i])
+                    else chunk.borderFakes.remove(local)
                     hidden.set(i, GONE, true)
                     continue
                 }
@@ -303,7 +324,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
         val local = chunk.local(x and 15, y, z and 15)
         val hidden = chunk.hidden
         val index = hidden.indexOf(local)
-        if (index < 0 || hidden.kind[index] != Kind.TILE || hidden.has(index, GONE)) return false
+        if (index < 0 || hidden.kind[index] == Kind.FAKE || hidden.has(index, GONE)) return false
         chunk.tiles[local] = tile
         return !hidden.has(index, REVEALED)
     }
@@ -313,7 +334,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
         val chunk = view.chunk(x shr 4, z shr 4) ?: return false
         val hidden = chunk.hidden
         val index = hidden.indexOf(chunk.local(x and 15, y, z and 15))
-        return index >= 0 && hidden.kind[index] == Kind.TILE && !hidden.has(index, GONE) && !hidden.has(index, REVEALED)
+        return index >= 0 && hidden.kind[index] != Kind.FAKE && !hidden.has(index, GONE) && !hidden.has(index, REVEALED)
     }
 
     /**
@@ -333,6 +354,15 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
                     Kind.TILE -> profile.tilesEnabled
                     else -> profile.fakesEnabled
                 }
+                if (kind == Kind.FAKE && hidden.has(i, REVEALED)) {
+                    // Pending border fakes were never sent. A reload must not turn them into
+                    // ordinary hidden blocks or let a disabled vein appear on a later chunk load.
+                    if (view.bypass || !enabled) {
+                        chunk.borderFakes.remove(hidden.pos[i])
+                        hidden.set(i, GONE, true)
+                    }
+                    continue
+                }
                 val showReal = view.bypass || !enabled
                 if (showReal == hidden.has(i, REVEALED)) continue
                 val local = hidden.pos[i]
@@ -351,7 +381,10 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
     }
 
     /** Applies trace results: [changes] holds local indices, negative when the block should hide. */
-    fun applyVisibility(view: PlayerView<T>, chunk: ChunkView<T>, changes: IntArray, count: Int, batch: BlockBatch<T>) {
+    fun applyVisibility(
+        view: PlayerView<T>, chunk: ChunkView<T>, changes: IntArray, count: Int, batch: BlockBatch<T>,
+        recheck: OcclusionSource? = null,
+    ) {
         val profile = view.profile ?: return
         if (view.chunk(chunk.x, chunk.z) !== chunk || view.bypass) return
         val hidden = chunk.hidden
@@ -364,6 +397,10 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
             val x = (chunk.x shl 4) + (local and 15)
             val y = chunk.minY + (local shr 8)
             val z = (chunk.z shl 4) + ((local shr 4) and 15)
+            if (recheck != null) {
+                val nowVisible = hidden.has(i, EXPOSED) && canSee(view, profile, hidden.kind[i], recheck, x, y, z)
+                if (visible != nowVisible) continue
+            }
             hidden.set(i, REVEALED, visible)
             if (visible) reveal(batch, chunk, hidden, i, x, y, z)
             else batch.block(x, y, z, profile.hiddenState(hidden.kind[i], y, hidden.real[i]))
@@ -372,7 +409,7 @@ class Obfuscator<T>(private val occluding: BooleanArray) {
 
     private fun reveal(batch: BlockBatch<T>, chunk: ChunkView<T>, hidden: HiddenBlocks, i: Int, x: Int, y: Int, z: Int) {
         batch.block(x, y, z, hidden.real[i])
-        if (hidden.kind[i] == Kind.TILE) chunk.tiles[hidden.pos[i]]?.let { batch.tile(x, y, z, it) }
+        if (chunk.tiles.isNotEmpty()) chunk.tiles[hidden.pos[i]]?.let { batch.tile(x, y, z, it) }
     }
 
     private fun canSee(view: PlayerView<T>, profile: WorldProfile, kind: Byte, occlusion: OcclusionSource, x: Int, y: Int, z: Int): Boolean {

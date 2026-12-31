@@ -1,6 +1,7 @@
 package org.endera.occlude.packet
 
 import com.github.retrooper.packetevents.PacketEvents
+import com.github.retrooper.packetevents.event.PacketSendEvent
 import com.github.retrooper.packetevents.protocol.player.User
 import com.github.retrooper.packetevents.protocol.world.blockentity.BlockEntityTypes
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity
@@ -9,6 +10,32 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBl
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockEntityData
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange.EncodedBlock
+
+/**
+ * PacketEvents runs postTasks before writing the triggering packet. Queue the follow-up there
+ * and send it on write completion, or before the next packet or trace batch if Netty buffered
+ * the write. Otherwise an older reveal could overwrite a later block change on the client.
+ * All calls run on the connection's event loop.
+ */
+internal class PaperFollowUps {
+    private var pending: PaperBatch? = null
+
+    fun sendAfter(event: PacketSendEvent, batch: PaperBatch) {
+        if (batch.isEmpty) return
+        event.postTasks += Runnable {
+            if (event.isCancelled) return@Runnable
+            flush()
+            pending = batch
+            event.tasksAfterSend += Runnable { if (pending === batch) flush() }
+        }
+    }
+
+    fun flush() {
+        val batch = pending ?: return
+        pending = null
+        batch.send()
+    }
+}
 
 /** Block changes for one player, sent grouped by section. Sends are silent so our own listener skips them. */
 class PaperBatch(private val user: User) : BlockBatch<TileEntity> {

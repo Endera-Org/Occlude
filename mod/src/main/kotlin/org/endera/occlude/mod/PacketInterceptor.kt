@@ -3,7 +3,6 @@ package org.endera.occlude.mod
 import io.netty.channel.ChannelDuplexHandler
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelPromise
-import net.minecraft.core.BlockPos
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket
@@ -17,8 +16,9 @@ import net.minecraft.network.protocol.game.ClientboundRespawnPacket
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket
 import net.minecraft.world.level.block.Block
 import org.endera.occlude.mod.access.OccludeChunkPacket
+import org.endera.occlude.mod.access.OccludeChunkWithLight
+import org.endera.occlude.mod.access.OccludeSectionUpdate
 import org.endera.occlude.packet.BlockChanges
-import org.endera.occlude.view.ChunkView
 import org.endera.occlude.world.WorldProfile
 
 /**
@@ -31,6 +31,11 @@ class PacketInterceptor(private val mod: OccludeMod, private val view: ModView) 
 
     override fun handlerAdded(ctx: ChannelHandlerContext) {
         view.context = ctx
+    }
+
+    override fun handlerRemoved(ctx: ChannelHandlerContext) {
+        view.context = null
+        mod.views.remove(view.uuid, view)
     }
 
     override fun channelInactive(ctx: ChannelHandlerContext) {
@@ -84,21 +89,20 @@ class PacketInterceptor(private val mod: OccludeMod, private val view: ModView) 
         }
 
         is ClientboundLevelChunkWithLightPacket -> {
-            val chunkData = packet.chunkData
-            val source = chunkData as OccludeChunkPacket
+            val source = packet.chunkData as OccludeChunkPacket
             val sections = source.occludeSections()
-            if (sections != null) {
+            if (sections == null) packet else {
                 val data = SectionsData(packet.x, packet.z, sections, source.occludeBlockEntities())
-                if (mod.obfuscator.onChunk(view, profile, data, batch)) {
-                    source.occludeSetBuffer(data.encode())
-                    source.occludeSetBlockEntities(data.blockEntities)
+                if (!mod.obfuscator.onChunk(view, profile, data, batch)) packet
+                else {
+                    @Suppress("CAST_NEVER_SUCCEEDS") // The mixin adds this interface to 26.3's final record.
+                    (packet as OccludeChunkWithLight).occludeWithData(source.occludeWithContents(data.encode(), data.blockEntities))
                 }
             }
-            packet
         }
 
         is ClientboundForgetLevelChunkPacket -> {
-            view.chunks.remove(ChunkView.key(packet.pos().x, packet.pos().z))
+            mod.obfuscator.onUnload(view, packet.pos().x, packet.pos().z)
             packet
         }
 
@@ -111,18 +115,13 @@ class PacketInterceptor(private val mod: OccludeMod, private val view: ModView) 
         }
 
         is ClientboundSectionBlocksUpdatePacket -> {
-            val positions = ArrayList<BlockPos>()
-            val states = ArrayList<Int>()
-            packet.runUpdates { pos, state ->
-                positions += pos.immutable()
-                states += Block.getId(state)
-            }
+            val source = packet as OccludeSectionUpdate
+            val states = source.occludeStates()
             val changes = BlockChanges(states.size)
-            for (i in states.indices) changes.add(positions[i].x, positions[i].y, positions[i].z, states[i])
+            packet.runUpdates { pos, state -> changes.add(pos.x, pos.y, pos.z, Block.getId(state)) }
             mod.obfuscator.onBlockChanges(view, profile, changes, batch)
-            if (states.indices.all { changes.state[it] == states[it] }) packet
-            // The section packet can only be built from a chunk section, so rewritten ones become a bundle.
-            else ClientboundBundlePacket(states.indices.map { ClientboundBlockUpdatePacket(positions[it], Block.stateById(changes.state[it])) })
+            if (states.indices.all { changes.state[it] == Block.getId(states[it]) }) packet
+            else source.occludeWithStates(Array(states.size) { Block.stateById(changes.state[it]) })
         }
 
         is ClientboundBlockEntityDataPacket -> {

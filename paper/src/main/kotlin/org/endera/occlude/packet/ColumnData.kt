@@ -1,13 +1,17 @@
 package org.endera.occlude.packet
 
+import com.github.retrooper.packetevents.PacketEvents
+import com.github.retrooper.packetevents.protocol.player.ClientVersion
 import com.github.retrooper.packetevents.protocol.world.chunk.Column
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity
 import com.github.retrooper.packetevents.protocol.world.chunk.impl.v_1_18.Chunk_v1_18
 import com.github.retrooper.packetevents.protocol.world.chunk.palette.GlobalPalette
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState
 
 /** A PacketEvents chunk column seen through [ChunkData]. [column] is replaced when tiles are stripped. */
 class ColumnData(var column: Column) : ChunkData<TileEntity> {
-    private val sections = column.chunks.map { chunk -> (chunk as? Chunk_v1_18)?.let(::Section) }
+    private val version = PacketEvents.getAPI().serverManager.version.toClientVersion()
+    private val sections = column.chunks.map { chunk -> (chunk as? Chunk_v1_18)?.let { Section(it, version) } }
 
     override val x get() = column.x
     override val z get() = column.z
@@ -23,11 +27,10 @@ class ColumnData(var column: Column) : ChunkData<TileEntity> {
 
     override fun removeTiles(remove: BooleanArray) {
         val kept = column.tileEntities.filterIndexed { i, _ -> !remove[i] }.toTypedArray()
-        val heightmaps = column.heightmaps
-        column = if (heightmaps != null) {
-            Column(column.x, column.z, column.isFullChunk, column.chunks, kept, heightmaps)
+        column = if (version.isNewerThanOrEquals(ClientVersion.V_1_21_5)) {
+            Column(column.x, column.z, column.isFullChunk, column.chunks, kept, column.heightmaps)
         } else {
-            // Servers before 1.21.5 send heightmaps as NBT.
+            // Converting an older packet to the map API drops unrecognized heightmap tags.
             @Suppress("DEPRECATION")
             Column(column.x, column.z, column.isFullChunk, column.chunks, kept, column.heightMaps)
         }
@@ -39,7 +42,7 @@ class ColumnData(var column: Column) : ChunkData<TileEntity> {
      */
     fun compactPalettes() = sections.forEach { it?.compact() }
 
-    private class Section(private val chunk: Chunk_v1_18) : SectionData {
+    private class Section(private val chunk: Chunk_v1_18, private val version: ClientVersion) : SectionData {
         private val data = chunk.chunkData
         private var edited = false
 
@@ -53,14 +56,24 @@ class ColumnData(var column: Column) : ChunkData<TileEntity> {
 
         override fun palette(): IntArray? {
             val palette = data.palette
-            return if (palette is GlobalPalette) null else IntArray(palette.size()) { palette.idToState(it) }
+            return if (palette is GlobalPalette || palette.size() == 0) null else IntArray(palette.size()) { palette.idToState(it) }
         }
 
         override fun get(index: Int): Int = data.get(index and 15, (index shr 8) and 15, (index shr 4) and 15)
 
         override fun set(index: Int, state: Int) {
+            // PacketEvents 2.14's getAndSet maps the old id through the pre-resize palette.
+            // A resize can renumber every entry, corrupting the non-air and fluid counts.
+            val old = get(index)
+            if (state == old) return
+            val before = WrappedBlockState.getByGlobalId(version, old, false)
+            val after = WrappedBlockState.getByGlobalId(version, state, false)
+            data.set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state)
+            if (before.type.isAir != after.type.isAir) chunk.blockCount += if (before.type.isAir) 1 else -1
+            if (version.isNewerThanOrEquals(ClientVersion.V_26_1) && before.isFluid != after.isFluid) {
+                chunk.fluidCount += if (after.isFluid) 1 else -1
+            }
             edited = true
-            chunk.set(index and 15, (index shr 8) and 15, (index shr 4) and 15, state)
         }
     }
 }
