@@ -13,8 +13,8 @@ Paper's anti-xray only hides ores that are fully buried, so every ore touching a
 ## Install
 
 - **Paper and Folia**: one plugin jar for every version. Requires [PacketEvents](https://github.com/retrooper/packetevents) 2.14+ and [EnderaLib](https://github.com/Endera-Org/EnderaLib) 1.6+ (1.6.2 recommended). Disable Paper's own anti-xray in the worlds this plugin handles.
-- **Fabric**: the jar built for your exact Minecraft version, plus [Fabric API](https://modrinth.com/mod/fabric-api).
-- **NeoForge**: the jar built for your exact Minecraft version, nothing else.
+- **Fabric**: choose the Fabric JAR whose supported range includes your Minecraft version and install [Fabric API](https://modrinth.com/mod/fabric-api).
+- **NeoForge**: choose the NeoForge JAR whose supported range includes your Minecraft version. No other mods are required.
 
 Mod jars bundle Kotlin and the config library, so neither Fabric Language Kotlin nor Kotlin for Forge is needed. Only the server needs the mod.
 
@@ -117,6 +117,17 @@ The Fabric and NeoForge mod shares all of this logic. A netty handler takes the 
 ```
 
 Run Gradle with JDK 25. Use `--configure-on-demand` to avoid setting up Minecraft versions unrelated to the requested tasks. Build a few mod targets at a time to limit memory use. Fabric tests exercise the shared section encoder against vanilla registries, including two viewers sharing the same packet.
+
+### Packaging a release
+
+Build every target for a loader from the same commit, then run the matching command with Python 3.11+ and the release version.
+
+```
+python tools/group_mod_jars.py 1.1.0 fabric
+python tools/group_mod_jars.py 1.1.0 neoforge
+```
+
+The script compares the contents of adjacent JARs, ignoring the target version in loader metadata and Kotlin module names. A shared download requires matching compiled code, mixins, resources and bundled dependencies. The script keeps one copy of the code and widens only the Minecraft dependency range. Publish the files listed in the loader's JSON index under `build/releases/<version>/`. The Paper JAR already covers all supported versions.
 
 `core/` holds the platform-free logic and its tests. `paper/` is the plugin. `mod/` is the vanilla code both mod loaders share, with `mod/compat/` holding the few vanilla APIs that changed shape between versions, one folder per shape. `fabric/` and `neoforge/` hold the loader glue plus one folder per Minecraft version, whose `gradle.properties` pins the loader versions and lists its compat folders. Adding a version is a new folder.
 
